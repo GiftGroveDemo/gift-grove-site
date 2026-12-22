@@ -2,10 +2,10 @@ import { page, esc, formatDate, giftProgress } from '../layout.js';
 import { formatWhole } from '../fees.js';
 import { giftPage, gifts, summary } from '../data.js';
 
-export function render() {
-  const s = summary();
+export function render({ gifts: list = gifts } = {}) {
+  const s = summary(list);
   const path = `/g/${giftPage.slug}`;
-  const wall = gifts
+  const wall = list
     .map(
       (g) => `<li class="message">
       <p class="message-text">${esc(g.message)}</p>

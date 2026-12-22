@@ -1,24 +1,44 @@
 // Gift grove money maths. Pure module: no I/O, no DOM.
-// Used by the server pages, the browser (served at /fees.js) and GGS-6.
+// Used by the server pages, the browser (served at /fees.js) and the checkout.
 // All amounts are integer cents. Keep quote()'s signature stable.
 
 export const PILLS_CENTS = [2500, 5000, 10000, 25000];
 
-// Card processing is 2.9% + 30¢, the Gift grove fee is 5%, both rounded
-// half-up to the cent. The guest pays both on top; the family gets the gift.
-export function quote(amountCents) {
-  if (!Number.isInteger(amountCents) || amountCents <= 0) {
-    throw new RangeError(`amountCents must be a positive integer, got ${amountCents}`);
+export const DEFAULT_FEE_BPS = 500;
+export const MAX_GIFT_CENTS = 1000000;
+
+// The one rounding rule: numer / denom rounded half-up, on non-negative integers.
+function roundHalfUp(numer, denom) {
+  return Math.floor((numer + Math.floor(denom / 2)) / denom);
+}
+
+export function isFeeBps(feeBps) {
+  return Number.isInteger(feeBps) && feeBps >= 0 && feeBps <= 10000;
+}
+
+// Card processing is 2.9% + 30¢ and the Gift grove fee is feeBps basis points
+// (500 = 5%, set in config/fees.json on the server), both rounded half-up to
+// the cent. The guest pays both on top; the family gets the gift.
+export function quote(amountCents, { feeBps = DEFAULT_FEE_BPS } = {}) {
+  if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > MAX_GIFT_CENTS) {
+    throw new RangeError(`amountCents must be a positive integer up to ${MAX_GIFT_CENTS}, got ${amountCents}`);
   }
-  const processingCents = Math.floor((amountCents * 29 + 500) / 1000) + 30;
-  const feeCents = Math.floor((amountCents * 5 + 50) / 100);
+  if (!isFeeBps(feeBps)) throw new RangeError(`feeBps must be an integer from 0 to 10000, got ${feeBps}`);
+  const processingCents = roundHalfUp(amountCents * 29, 1000) + 30;
+  const feeCents = roundHalfUp(amountCents * feeBps, 10000);
   return {
     giftCents: amountCents,
     processingCents,
     feeCents,
     totalCents: amountCents + processingCents + feeCents,
     familyGetsCents: amountCents,
+    feeBps,
   };
+}
+
+// 500 -> "5%", 250 -> "2.5%".
+export function formatRate(feeBps) {
+  return `${feeBps / 100}%`;
 }
 
 function withCommas(n) {

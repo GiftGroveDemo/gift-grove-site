@@ -1,9 +1,9 @@
 import { page, esc } from '../layout.js';
-import { formatUSD } from '../fees.js';
-import { feeRevenue } from '../data.js';
+import { formatUSD, formatRate, DEFAULT_FEE_BPS } from '../fees.js';
+import { gifts, feeRevenue } from '../data.js';
 
-export function render() {
-  const r = feeRevenue();
+export function render({ gifts: list = gifts, feeBps = DEFAULT_FEE_BPS } = {}) {
+  const r = feeRevenue(list);
   const rows = r.rows
     .map(
       (row) => `<tr><th scope="row"><a class="text-link" href="/g/${esc(row.slug)}">${esc(row.title)}</a></th><td class="num">${row.count}</td><td class="num">${formatUSD(row.givenCents)}</td><td class="num">${formatUSD(row.feeCents)}</td><td class="num">${formatUSD(row.processingCents)}</td></tr>`,
@@ -13,7 +13,7 @@ export function render() {
 <header class="page-head">
   <p class="eyebrow">Team view</p>
   <h1>Fee revenue</h1>
-  <p class="lede">The 5% Gift grove fee is our revenue. Card processing is passed straight through to the card network.</p>
+  <p class="lede">The ${formatRate(feeBps)} Gift grove fee is our revenue. Card processing is passed straight through to the card network.</p>
 </header>
 <section class="stats" aria-label="Totals">
   <div class="card stat"><p class="stat-label">Fee revenue</p><p class="stat-value">${formatUSD(r.feeCents)}</p></div>

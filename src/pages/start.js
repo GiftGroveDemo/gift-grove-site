@@ -1,11 +1,12 @@
 import { page, esc, formatDate } from '../layout.js';
 import { giftPage } from '../data.js';
+import { formatRate, DEFAULT_FEE_BPS } from '../fees.js';
 
-export function render({ bankConnected = false } = {}) {
+export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS } = {}) {
   const bank = bankConnected
     ? `<p class="status status-ok" role="status">Bank connected (test). Payouts go to Test Bank ••••6789.</p>`
     : `<a class="btn btn-ghost" href="/start?bank=connected">Connect bank (test)</a>
-      <p class="hint">Opens Stripe's bank connection in test mode. In this demo it only marks the bank as connected.</p>`;
+      <p class="hint">Test mode: no real bank is contacted. In this demo it only marks the bank as connected.</p>`;
   const body = `
 <header class="page-head">
   <p class="eyebrow">New gift page</p>
@@ -53,7 +54,7 @@ export function render({ bankConnected = false } = {}) {
     <section class="card panel-sage" aria-labelledby="money-title">
       <h2 id="money-title">Where the money goes</h2>
       <ul class="ticks">
-        <li>Guests pay by card. Card processing and a 5% Gift grove fee are added on top, so your family gets every gift in full.</li>
+        <li>Guests pay by card. Card processing and a ${formatRate(feeBps)} Gift grove fee are added on top, so your family gets every gift in full.</li>
         <li>Gifts are invested in a short-term Treasury fund (TBIL) in your family's own portfolio.</li>
         <li>On payout day the whole amount gifted goes to your bank.</li>
       </ul>
@@ -65,7 +66,7 @@ export function render({ bankConnected = false } = {}) {
         <input id="payout" name="payout" type="date" value="${giftPage.payoutDate}">
         <p class="hint">For example ${formatDate(giftPage.payoutDate)}.</p>
       </div>
-      <h3>Bank for payout</h3>
+      <h3>Bank for payout <span class="badge">Test mode</span></h3>
       ${bank}
     </section>
     <div class="card">

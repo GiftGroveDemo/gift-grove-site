@@ -1,5 +1,5 @@
-// Mock data for the demo: one gift page and its three gifts.
-// Every total on the site is derived from these constants.
+// Mock data for the demo: one gift page and its three seed gifts. Paid gifts
+// from the store are added with giftList(); every total is derived from it.
 import { quote } from './fees.js';
 
 export const giftPage = {
@@ -36,6 +36,21 @@ export const gifts = [
   },
 ];
 
+// The one gift list: the seed gifts, then each stored payment credited at the
+// full gift amount (card processing and the fee are never subtracted).
+export function giftList(payments = []) {
+  return [
+    ...gifts,
+    ...payments.map((p) => ({
+      name: p.guestName || 'A guest',
+      amountCents: p.giftCents,
+      message: p.message,
+      processingCents: p.processingCents,
+      feeCents: p.feeCents,
+    })),
+  ];
+}
+
 // A real TBIL close, kept with its date (never invented). Prices are decimal
 // strings, not cents, because closes can have three decimals.
 export const tbil = {
@@ -53,11 +68,11 @@ function toScaled(decimal, places) {
   return Number(whole) * 10 ** places + Number(frac.padEnd(places, '0').slice(0, places));
 }
 
-export function summary() {
-  const givenCents = gifts.reduce((sum, g) => sum + g.amountCents, 0);
+export function summary(list = gifts) {
+  const givenCents = list.reduce((sum, g) => sum + g.amountCents, 0);
   return {
     givenCents,
-    count: gifts.length,
+    count: list.length,
     pct: Math.round((givenCents / giftPage.goalCents) * 1000) / 10,
   };
 }
@@ -79,13 +94,14 @@ export function holdings() {
   };
 }
 
-export function feeRevenue() {
-  const quotes = gifts.map((g) => quote(g.amountCents));
+// Paid gifts carry the fee they were charged; seed gifts were at the default rate.
+export function feeRevenue(list = gifts) {
+  const quotes = list.map((g) => (g.feeCents === undefined ? quote(g.amountCents) : g));
   const row = {
     title: giftPage.title,
     slug: giftPage.slug,
-    count: gifts.length,
-    givenCents: summary().givenCents,
+    count: list.length,
+    givenCents: summary(list).givenCents,
     feeCents: quotes.reduce((sum, q) => sum + q.feeCents, 0),
     processingCents: quotes.reduce((sum, q) => sum + q.processingCents, 0),
   };

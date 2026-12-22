@@ -1,15 +1,26 @@
 // Shared test helpers. No packages: node:test, global fetch and regexes over
 // our own server-rendered HTML.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createServer } from '../server.js';
+import { createBus } from '../src/events.js';
 
-// Starts the app on a free port. Returns { base, close }.
-export async function startServer() {
-  const server = createServer();
+// Starts the app on a free port with its own temp store, unless storeFile is
+// given. Returns { base, close, storeFile, bus }.
+export async function startServer({ storeFile, feeConfigFile, bus = createBus() } = {}) {
+  const dir = storeFile ? null : mkdtempSync(path.join(tmpdir(), 'giftgrove-'));
+  const file = storeFile ?? path.join(dir, 'store.json');
+  const server = createServer({ storeFile: file, feeConfigFile, bus });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   return {
     base: `http://127.0.0.1:${port}`,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    storeFile: file,
+    bus,
+    close: () => new Promise((resolve) => server.close(resolve)).then(() => {
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }),
   };
 }
 

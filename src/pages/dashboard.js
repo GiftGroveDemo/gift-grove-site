@@ -2,11 +2,11 @@ import { page, esc, formatDate } from '../layout.js';
 import { formatUSD } from '../fees.js';
 import { giftPage, gifts, summary, holdings } from '../data.js';
 
-export function render() {
-  const s = summary();
+export function render({ gifts: list = gifts } = {}) {
+  const s = summary(list);
   const h = holdings();
   const closeDate = formatDate(h.date, { short: true });
-  const giftRows = gifts
+  const giftRows = list
     .map(
       (g) => `<tr><th scope="row">${esc(g.name)}</th><td class="num">${formatUSD(g.amountCents)}</td><td class="wrap-text">${esc(g.message)}</td></tr>`,
     )

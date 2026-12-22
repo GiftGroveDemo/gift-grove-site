@@ -549,3 +549,15 @@ th .hint,
   .steps li { padding: 68px 20px 20px; }
   .side-card { position: sticky; top: 20px; }
 }
+
+/* Checkout */
+
+.card-choice { margin: 16px 0 0; }
+.alert {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #fbe3d3;
+  color: var(--ink);
+  font-weight: 600;
+}

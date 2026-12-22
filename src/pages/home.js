@@ -1,5 +1,5 @@
 import { page, esc, formatDate, giftProgress } from '../layout.js';
-import { giftPage, summary } from '../data.js';
+import { giftPage, gifts, summary } from '../data.js';
 
 const STEPS = [
   ['Make a gift page', 'Add who it is for, the occasion, a photo and a goal. It takes two minutes.'],
@@ -8,8 +8,8 @@ const STEPS = [
   ['Gifts grow until payout', 'Gifts sit in a short-term Treasury fund until the payout date you choose.'],
 ];
 
-export function render() {
-  const s = summary();
+export function render({ gifts: list = gifts } = {}) {
+  const s = summary(list);
   const steps = STEPS.map(
     ([title, text]) => `<li><h3>${esc(title)}</h3><p>${esc(text)}</p></li>`,
   ).join('\n');

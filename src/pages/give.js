@@ -1,4 +1,5 @@
-import { page, esc, site } from '../layout.js';
+import { esc, site } from '../layout.js';
+import { page } from '../shell.js';
 import { PILLS_CENTS, DEFAULT_FEE_BPS, formatWhole } from '../fees.js';
 import { summaryHTML } from '../summary.js';
 import { giftPage } from '../data.js';
@@ -27,7 +28,7 @@ export function testCard(value) {
 // payment reference and sends the payment to the API.
 export function render({
   amountCents = DEFAULT_CENTS, name = '', message = '', payWith = TEST_CARDS.success,
-  feeBps = DEFAULT_FEE_BPS, apiBase = '',
+  feeBps = DEFAULT_FEE_BPS, apiBase = '', googleClientId = '',
 } = {}) {
   const path = site(`/g/${giftPage.slug}/`);
   const pills = PILLS_CENTS.map((c) => {
@@ -95,13 +96,13 @@ ${summaryHTML(amountCents, giftPage.child, feeBps)}
     <p class="hint">Test mode: no real money moves. Your gift and message are saved for this demo page; your card number never is.</p>
   </aside>
 </form>`;
-  return page({ title: `Give to ${giftPage.child}`, body, apiBase });
+  return page({ title: `Give to ${giftPage.child}`, body, apiBase, googleClientId });
 }
 
 // The static thank-you page. public/app.js loads the payment named in
 // ?payment= from the Gift grove API and swaps in thanksHTML(); without it,
 // this notice stays.
-export function renderThanksShell({ apiBase = '' } = {}) {
+export function renderThanksShell({ apiBase = '', googleClientId = '' } = {}) {
   const body = `
 <div data-thanks>
 <section class="card thanks" aria-labelledby="thanks-title">
@@ -110,5 +111,5 @@ export function renderThanksShell({ apiBase = '' } = {}) {
   <p class="actions"><a class="btn btn-primary" href="${site(`/g/${giftPage.slug}/`)}">Back to ${esc(giftPage.title)}</a></p>
 </section>
 </div>`;
-  return page({ title: 'Thank you', body, apiBase });
+  return page({ title: 'Thank you', body, apiBase, googleClientId });
 }

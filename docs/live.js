@@ -6,7 +6,8 @@
 // and the pages keep their demo data with Pay unavailable.
 import { PILLS_CENTS, MAX_GIFT_CENTS, isFeeBps } from './fees.js';
 import {
-  regionsHTML, balanceRegionsHTML, UNAVAILABLE, PAGES_UNAVAILABLE,
+  regionsHTML, balanceRegionsHTML, ownerDashboardHTML, signInNeededHTML, adminFeesHTML, adminsOnlyHTML,
+  UNAVAILABLE, PAGES_UNAVAILABLE,
 } from './regions.js';
 import { giftPage } from './data.js';
 
@@ -17,13 +18,20 @@ export function apiBase(doc) {
   return doc.querySelector('meta[name="giftgrove-api"]')?.getAttribute('content') ?? '';
 }
 
+// The Google client ID the build wrote into <meta name="giftgrove-google-client"> ('' = not set up).
+export function googleClientId(doc) {
+  return doc.querySelector('meta[name="giftgrove-google-client"]')?.getAttribute('content') ?? '';
+}
+
 const isText = (v) => typeof v === 'string';
 const isCents = (v) => Number.isSafeInteger(v) && v >= 0 && v <= MAX_GIFT_CENTS;
 
 function isGift(g) {
-  return g !== null && typeof g === 'object' && isText(g.name) && isText(g.message) && isCents(g.amountCents) &&
-    (g.feeCents === undefined || isCents(g.feeCents)) && (g.processingCents === undefined || isCents(g.processingCents));
+  return g !== null && typeof g === 'object' && isText(g.name) && isText(g.message) && isCents(g.amountCents);
 }
+
+// The organiser's session token goes only in this request header, never in a URL.
+const authHeaders = (token) => (isText(token) && token ? { Authorization: `Bearer ${token}` } : {});
 
 function isPayment(p) {
   return p !== null && typeof p === 'object' && isText(p.id) && isCents(p.giftCents) && p.giftCents > 0 &&
@@ -141,15 +149,13 @@ function isBalances(b) {
   if ((b.status !== 'live' && b.status !== 'stale') || !isReadAt(b.readAt)) return false;
   if (b.booked === false) return true;
   const p = b.page;
-  const r = b.revenue;
-  return b.booked === true && p !== null && typeof p === 'object' && r !== null && typeof r === 'object' &&
+  return b.booked === true && p !== null && typeof p === 'object' &&
     isText(p.portfolio) && isInt(p.giftedCents) && isInt(p.cashCents) && isDecimal(p.tbilUnits) &&
     isIntOrNull(p.tbilValueCents) && isIntOrNull(p.totalCents) &&
-    isText(r.portfolio) && isInt(r.feeCents) && isInt(r.interestCents) && isInt(r.totalCents) &&
     (b.close === null || (b.close && isIsoDate(b.close.date) && isDecimal(b.close.close)));
 }
 
-// GET /api/balances: the page's and revenue's balances as read back from
+// GET /api/balances: the page's balances as read back from
 // FinTekkers ({ booked: false, pending } before the portfolio exists), with
 // status 'live' or 'stale' and the readAt of the figures, or null when there
 // is no API base, the API cannot be reached or it says unavailable.
@@ -171,7 +177,7 @@ export function balanceElements(doc) {
 }
 
 // Fills the balances regions (any may be missing) with the read-back
-// balances. regions: { holdings, 'value-today', 'booked-revenue' } elements.
+// balances. regions: { holdings, 'value-today' } elements.
 export async function renderBalances(regions, base, page = giftPage.slug, fetchFn = fetch) {
   const balances = await loadBalances(base, page, fetchFn);
   const html = balanceRegionsHTML(balances);
@@ -200,15 +206,16 @@ function isCreatedPage(p) {
   return p !== null && typeof p === 'object' && isText(p.slug) && isText(p.title) && isText(p.portfolio);
 }
 
-// POST /api/pages: { ok: true, page } or { ok: false, status, message }.
+// POST /api/pages for the signed-in organiser (token is their session):
+// { ok: true, page } or { ok: false, status, message }.
 // status 0 means the API could not be reached (or there is none).
-export async function createPage(base, fields, fetchFn = fetch) {
+export async function createPage(base, fields, fetchFn = fetch, token = '') {
   const unavailable = { ok: false, status: 0, message: PAGES_UNAVAILABLE };
   if (!base) return unavailable;
   try {
     const { res, body } = await getJSON(fetchFn, `${base}/api/pages`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders(token) },
       body: JSON.stringify(fields),
     });
     if (res.ok && body && isCreatedPage(body.page)) return { ok: true, page: body.page };
@@ -217,4 +224,118 @@ export async function createPage(base, fields, fetchFn = fetch) {
   } catch {
     return unavailable;
   }
+}
+
+const SIGNIN_UNAVAILABLE = 'Sign-in is unavailable right now.';
+
+function isUser(u) {
+  return u !== null && typeof u === 'object' && isText(u.email) && isText(u.name) && typeof u.admin === 'boolean';
+}
+
+// POST /api/session with Google's ID token, sent once:
+// { ok: true, token, expiresAt, user } or { ok: false, status, message }.
+export async function signIn(base, credential, fetchFn = fetch) {
+  const unavailable = { ok: false, status: 0, message: SIGNIN_UNAVAILABLE };
+  if (!base || !isText(credential)) return unavailable;
+  try {
+    const { res, body } = await getJSON(fetchFn, `${base}/api/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential }),
+    });
+    if (res.ok && body && isText(body.token) && isReadAt(body.expiresAt) && isUser(body.user)) {
+      return { ok: true, token: body.token, expiresAt: body.expiresAt, user: body.user };
+    }
+    const message = body && isText(body.message) ? body.message : 'Something went wrong. Please try again.';
+    return { ok: false, status: res.status, message };
+  } catch {
+    return unavailable;
+  }
+}
+
+// DELETE /api/session: ends the session on the API. true when it did (or it
+// had already ended), false when the API could not be reached.
+export async function signOut(base, token, fetchFn = fetch) {
+  if (!base || !token) return true;
+  try {
+    const { res } = await getJSON(fetchFn, `${base}/api/session`, { method: 'DELETE', headers: authHeaders(token) });
+    return res.ok || res.status === 401;
+  } catch {
+    return false;
+  }
+}
+
+// An authenticated GET: { ok: true, body } or { ok: false, status } (0 = no answer).
+async function getAuthed(base, path, token, fetchFn) {
+  if (!base) return { ok: false, status: 0 };
+  try {
+    const { res, body } = await getJSON(fetchFn, `${base}${path}`, { headers: authHeaders(token) });
+    return res.ok && body !== null && typeof body === 'object' ? { ok: true, body } : { ok: false, status: res.status };
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+// GET /api/me: the signed-in user, or null.
+export async function loadMe(base, token, fetchFn = fetch) {
+  if (!token) return null;
+  const r = await getAuthed(base, '/api/me', token, fetchFn);
+  return r.ok && isUser(r.body.user) ? r.body.user : null;
+}
+
+function isListedPage(p) {
+  return isCreatedPage(p) && isText(p.booking);
+}
+
+// GET /api/my/pages: { ok: true, pages } or { ok: false, status }.
+export async function loadMyPages(base, token, fetchFn = fetch) {
+  const r = await getAuthed(base, '/api/my/pages', token, fetchFn);
+  if (!r.ok) return r;
+  return Array.isArray(r.body.pages) && r.body.pages.every(isListedPage) ? { ok: true, pages: r.body.pages } : { ok: false, status: 0 };
+}
+
+const SLUG_RE = /^[a-z0-9-]{1,48}$/;
+
+function isDashboard(b) {
+  const p = b.page;
+  return p !== null && typeof p === 'object' && isCreatedPage(p) && isInt(p.goalCents) && isIsoDate(p.payoutDate) &&
+    Array.isArray(b.gifts) && b.gifts.every(isGift) && typeof b.example === 'boolean';
+}
+
+// GET /api/pages/:slug/dashboard: { ok: true, body } or { ok: false, status }.
+// The demo page's answers with no token; any other only for its owner.
+export async function loadDashboard(base, slug, token, fetchFn = fetch) {
+  if (!isText(slug) || !SLUG_RE.test(slug)) return { ok: false, status: 404 };
+  const r = await getAuthed(base, `/api/pages/${slug}/dashboard`, token, fetchFn);
+  if (!r.ok) return r;
+  return isDashboard(r.body) ? r : { ok: false, status: 0 };
+}
+
+// A dashboard answer -> its HTML: the dashboard for the owner, and
+// "Log in to see this dashboard" for anyone else (401 or 403 alike).
+export function dashboardView(result) {
+  return result.ok ? ownerDashboardHTML(result.body) : signInNeededHTML();
+}
+
+function isAdminFees(b) {
+  const f = b.fees;
+  const l = b.ledger;
+  const ledgerOk = l === null || (l !== null && typeof l === 'object' && isInt(l.pending) &&
+    (l.status === 'live' || l.status === 'stale') && isReadAt(l.readAt) &&
+    (l.booked === false || (l.booked === true && l.revenue !== null && typeof l.revenue === 'object' &&
+      isText(l.revenue.portfolio) && isInt(l.revenue.feeCents) && isInt(l.revenue.interestCents) && isInt(l.revenue.totalCents))));
+  return isFeeBps(b.feeBps) && f !== null && typeof f === 'object' && isInt(f.feeCents) && isInt(f.processingCents) &&
+    isInt(f.pages) && Array.isArray(f.rows) && ledgerOk;
+}
+
+// GET /api/admin/fees: { ok: true, body } or { ok: false, status }.
+export async function loadAdminFees(base, token, fetchFn = fetch) {
+  const r = await getAuthed(base, '/api/admin/fees', token, fetchFn);
+  if (!r.ok) return r;
+  return isAdminFees(r.body) ? r : { ok: false, status: 0 };
+}
+
+// An admin fees answer -> its HTML: the figures for an admin, "Admins only" otherwise.
+export function adminFeesView(result) {
+  return result.ok ? adminFeesHTML(result.body) : adminsOnlyHTML();
 }

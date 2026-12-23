@@ -65,15 +65,40 @@ build it with a local API base: run plain `npm run build`. The tests check that
 | Variable | Used by | Default | Meaning |
 |---|---|---|---|
 | `PORT` | API, preview | 3000 (API), 8080 (preview) | Port to listen on. |
-| `GIFTGROVE_STORE` | API | `data/store.json` | The store file: payments, created gift pages and booking jobs. |
+| `GIFTGROVE_STORE` | API | `data/store.json` | The store file: payments, created gift pages, booking jobs and organiser sessions (hashed). |
 | `FINTEKKERS_API_KEY` | API | unset | The tenant `giftgrove` key, from the tenant secrets only. Never commit it, log it or pass it to the build. Unset means bookings are off: jobs stay pending and `/api/balances` answers 503. |
 | `GIFTGROVE_BOOKINGS` | API | unset | Set to `0` to turn bookings off even with a key (the kill switch). Checkout is unaffected. |
 | `ALLOWED_ORIGIN` | API | `https://giftgrovedemo.github.io` | Comma-separated origins allowed by CORS. Local origins (`http://localhost:<port>`, `http://127.0.0.1:<port>`) are always allowed. `*` is refused at startup. |
 | `TRUST_PROXY` | API | unset | Set to `1` only behind a proxy you run: the rate limit then counts clients by the last `X-Forwarded-For` entry instead of the socket address. |
 | `GIFTGROVE_API_BASE` | build, preview | build: `apiBase` from `config/api.json`; preview: empty | The public API origin written into the pages, for example `https://api.example`. Overrides `config/api.json`. Empty means no API. Plain `http` is only accepted for localhost. |
+| `GIFTGROVE_GOOGLE_CLIENT_ID` | API, build | API: unset; build: `clientId` from `config/google.json` | The public Google OAuth client ID for Sign in with Google (there is no client secret). The API checks ID tokens against it; the build writes it into the pages. Unset or empty means sign-in is off: `POST /api/session` answers 503 and the nav says "Sign-in is not set up". |
+| `GIFTGROVE_ADMIN_EMAILS` | API | unset | Comma-separated verified Google emails that may see Fee revenue. Set it on the hosted API only: never in the repo, the build, a PR or a log. |
 
-The API base is the only value the build injects. It is public, and the page's
-Content-Security-Policy allows requests to that origin only (none when empty).
+The build injects two public values: the API base and the Google client ID.
+The page's Content-Security-Policy allows requests to the API origin only (none
+when empty). With a client ID it also allows only the Google Identity Services
+sources sign-in needs: `https://accounts.google.com/gsi/client` (script),
+`https://accounts.google.com/gsi/style` (style) and
+`https://accounts.google.com/gsi/` (frame and connect).
+
+## Organiser accounts
+
+Organisers sign in with Google from the nav; guests never need an account to
+open a public gift page or give. The browser sends Google's ID token to
+`POST /api/session` once. The API checks it itself (`src/auth.js`, `node:crypto`
+only): an RS256 signature by one of Google's published keys, `aud` is the client
+ID, `iss` is `accounts.google.com` or `https://accounts.google.com`, `exp` has
+not passed and `email_verified` is true. It then gives back its own random
+session token, which lasts 12 hours; the store keeps only its SHA-256 hash. The
+browser keeps the token in `sessionStorage` (one tab) and sends it only as
+`Authorization: Bearer`. An organiser is their Google `sub`; email and name are
+for display. Log out ends the session on the API.
+
+Each gift page belongs to the organiser who started it. Only they can open its
+dashboard (`/dashboard/?page=<slug>`); everyone else gets "Log in to see this
+dashboard". Maya's example dashboard stays open to everyone. Fee revenue is at
+`/admin/fees/`, which no page links to, and its figures come only from
+`GET /api/admin/fees`, for the emails in `GIFTGROVE_ADMIN_EMAILS`.
 
 ## Pages
 
@@ -84,8 +109,10 @@ Content-Security-Policy allows requests to that origin only (none when empty).
 | `/g/maya-turns-8/` | Public gift page |
 | `/g/maya-turns-8/give/?amount=25\|50\|100\|250` | Give |
 | `/g/maya-turns-8/thanks/?payment=<id>` | Thank-you |
-| `/dashboard/maya-turns-8/` | My gift page |
-| `/team/fees/` | Fee revenue |
+| `/my/` | My gift pages (the signed-in organiser's pages, and the example) |
+| `/dashboard/?page=<slug>` | A gift page's dashboard, for its owner only |
+| `/dashboard/maya-turns-8/` | Example dashboard, open to everyone |
+| `/admin/fees/` | Fee revenue, for admins only. Not linked from any page. |
 
 ## API
 
@@ -94,12 +121,22 @@ Every answer is JSON, with `X-Robots-Tag: noindex, nofollow`.
 | Endpoint | Answer |
 |---|---|
 | `GET /api/quote?gift=<cents>` | The fee breakdown. |
-| `GET /api/gifts` | `{ pageId, feeBps, gifts }`: the seed gifts and the paid ones. |
+| `GET /api/gifts` | `{ pageId, feeBps, gifts }`: the seed gifts and the paid ones, each only `{ name, amountCents, message }`. |
 | `POST /api/payments` | JSON `{ amount, name, message, payWith, idempotencyKey }`. 201 `{ payment }` for a new gift, 200 for a repeat of the same key, 402 for the decline card, 400/409/413/415 for bad requests, 429 (with `Retry-After`) after 20 a minute from one client. |
 | `GET /api/payments/<id>` | `{ payment }`, or 404. Never the card number or the payment reference. |
-| `POST /api/pages` | JSON `{ who, occasion, date, goalCents, payoutDate, idempotencyKey }`. Creates a gift page and queues its one FinTekkers portfolio, `campaign/<slug>`. 201 `{ page }`, 200 for a repeat of the same key, 400 `invalid_page`/`invalid_key`, 409 `slug_taken`/`key_reused`, 413/415/403/429 as for payments. |
-| `GET /api/balances?page=maya-turns-8` | The demo page's (`campaign/demo-gift-2026-11`) and revenue's balances as read back from FinTekkers: `{ booked: true, page, revenue, close, pending, status, readAt }`, or `{ booked: false, pending, status, readAt }` before the portfolio exists. `status` is `live`, or `stale` when the last read failed: the figures are then the last good read, from `readAt`. 404 for any other page, 503 "Booked balances are unavailable right now." when bookings are off or nothing has been read yet. |
-| `OPTIONS /api/*` | CORS preflight: 204 for an allowed origin, 403 otherwise. |
+| `POST /api/pages` | Signed in. JSON `{ who, occasion, date, goalCents, payoutDate, idempotencyKey }`. Creates a gift page owned by the organiser and queues its one FinTekkers portfolio, `campaign/<slug>`. 201 `{ page }`, 200 for a repeat of the same key by the same owner, 401 `signin_required`, 400 `invalid_page`/`invalid_key`, 409 `slug_taken`/`key_reused`, 413/415/403/429 as for payments. |
+| `GET /api/pages/<slug>` | Public: `{ page: { slug, title, occasion, date, goalCents, payoutDate, example } }`, never its owner. 404 for an unknown page. |
+| `GET /api/pages/<slug>/dashboard` | `{ page, gifts, example }`. Open to everyone for `maya-turns-8`; otherwise 401 `signin_required` signed out, 404 for an unknown page, 403 `not_owner` for anyone but the owner. |
+| `POST /api/session` | JSON `{ credential }` (Google's ID token). 201 `{ token, expiresAt, user: { email, name, admin } }`, 401 `signin_refused` for any bad token, 429 (with `Retry-After`) after 10 a minute from one client, 503 `signin_not_configured` with no client ID or `signin_unavailable` when Google's keys cannot be fetched. |
+| `DELETE /api/session` | Signed in. Logs out: 204, or 401. |
+| `GET /api/me` | Signed in. `{ user }`, or 401. |
+| `GET /api/my/pages` | Signed in. `{ pages }`, the organiser's own, newest first, or 401. |
+| `GET /api/admin/fees` | Admins only. `{ feeBps, fees, ledger }`: the fee totals by page, and the "Gift grove revenue" portfolio as read back from FinTekkers (`{ booked, revenue, pending, status, readAt }`, or null when it cannot be read). 401 signed out, 403 `admins_only` for anyone else. |
+| `GET /api/balances?page=maya-turns-8` | The demo page's (`campaign/demo-gift-2026-11`) balances as read back from FinTekkers, never the revenue: `{ booked: true, page, close, pending, status, readAt }`, or `{ booked: false, pending, status, readAt }` before the portfolio exists. `status` is `live`, or `stale` when the last read failed: the figures are then the last good read, from `readAt`. 404 for any other page, 503 "Booked balances are unavailable right now." when bookings are off or nothing has been read yet. |
+| `OPTIONS /api/*` | CORS preflight: 204 for an allowed origin (methods `GET, POST, DELETE`, headers `Content-Type, Authorization`), 403 otherwise. |
+
+"Signed in" means the request carries `Authorization: Bearer <session token>`.
+The token is never read from a URL or a body.
 
 ## Layout
 
@@ -107,7 +144,10 @@ Every answer is JSON, with `X-Robots-Tag: noindex, nofollow`.
 - `preview.js`: serves a built site under `/gift-grove-site/`, as Pages does.
 - `server.js`: the Gift grove API, a `node:http` router.
 - `src/cors.js`, `src/rateLimit.js`: the API's CORS allow-list and per-client rate limit.
-- `src/layout.js`: the shared page shell (noindex, CSP, viewport, demo note, header, footer) and the `/gift-grove-site` base path.
+- `src/shell.js`: the page shell, build only (noindex, CSP, viewport, demo note, header with nav, footer).
+- `src/layout.js`: the pieces shared with the browser: the `/gift-grove-site` base path, dates, the nav's sign-in slot.
+- `src/auth.js`: checks Google ID tokens and makes session tokens, for the API.
+- `config/google.json`: `clientId`, the public Google client ID `npm run build` writes into the pages. Empty until the owner adds it.
 - `src/regions.js`: the parts of pages that show gifts, rendered by the build (demo data) and by the browser (live data).
 - `src/live.js`: the browser's calls to the API and the pure steps around them. `public/app.js` connects them to the page.
 - `src/fees.js`: `quote(amountCents, { feeBps })`, the fee maths in integer cents. The fee rate is `feeBps` in `config/fees.json` (500 = 5%).
@@ -119,7 +159,7 @@ Every answer is JSON, with `X-Robots-Tag: noindex, nofollow`.
 - `config/tbil-closes.json`: the real, dated TBIL closes the sweep and payout book at.
 - `config/api.json`: `apiBase`, the hosted API origin that `npm run build` writes into the pages. Read by `loadApiBase()` in `src/config.js`.
 - `src/summary.js`: the Give summary, rendered by the build and by `public/app.js`.
-- `src/data.js`: the mock gift page, its gifts and the TBIL close. The holdings on My gift page and the booked revenue on Fee revenue are only ever FinTekkers' read-back.
+- `src/data.js`: the mock gift page, its gifts and the TBIL close. The holdings on the example dashboard and the booked revenue on Fee revenue are only ever FinTekkers' read-back.
 - `src/pages/`: one module per screen.
 - `public/`: the one stylesheet, `app.js`, `robots.txt`, illustrations and self-hosted fonts.
 

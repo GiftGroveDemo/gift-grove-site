@@ -1,4 +1,5 @@
-import { page, esc, site, formatDate } from '../layout.js';
+import { esc, site, formatDate } from '../layout.js';
+import { page } from '../shell.js';
 import { giftPage } from '../data.js';
 import { formatRate, DEFAULT_FEE_BPS } from '../fees.js';
 import { bankHTML } from '../regions.js';
@@ -7,9 +8,11 @@ export const OCCASIONS = ['Birthday', 'First day of school', 'Graduation', 'New 
 export const MAX_WHO = 60;
 
 // Static page: public/app.js swaps in the connected bank for ?bank=connected.
-// With an API base, app.js sends Create gift page to POST /api/pages and shows
-// the result in data-start-status; without one the form opens the example page.
-export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBase = '' } = {}) {
+// With an API base, app.js sends Create gift page to POST /api/pages for the
+// signed-in organiser and shows the result in data-start-status (signed out,
+// data-start-signin says to sign in first); without one the form opens the
+// example page.
+export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBase = '', googleClientId = '' } = {}) {
   const body = `
 <header class="page-head">
   <p class="eyebrow">New gift page</p>
@@ -72,8 +75,9 @@ export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBas
       <input type="hidden" name="idempotency_key" value="" aria-label="Gift page reference">
       <button class="btn btn-accent btn-block" type="submit">Create gift page</button>
       <p class="hint" data-start-status role="status">Demo: opens the example page for ${esc(giftPage.child)}.</p>
+      <p class="hint" data-start-signin hidden>Sign in with Google to start a gift page.</p>
     </div>
   </aside>
 </form>`;
-  return page({ title: 'Start a gift page', active: 'start', body, apiBase });
+  return page({ title: 'Start a gift page', active: 'start', body, apiBase, googleClientId });
 }

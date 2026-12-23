@@ -28,7 +28,8 @@ const PAGE_FILES = {
   gift: 'g/maya-turns-8/index.html',
   give: GIVE,
   dashboard: 'dashboard/maya-turns-8/index.html',
-  fees: 'team/fees/index.html',
+  my: 'my/index.html',
+  fees: 'admin/fees/index.html',
 };
 
 const storeBytes = (file) => (existsSync(file) ? readFileSync(file) : null);
@@ -212,7 +213,7 @@ test('M3: with the API down, all six pages render with labelled demo gifts, Pay 
       assert.ok(text(body).includes(DEMO_NOTE), `${key}: demo note`);
       html[key] = body;
     }
-    for (const key of ['home', 'gift', 'dashboard', 'fees']) {
+    for (const key of ['home', 'gift', 'dashboard']) {
       assert.ok(text(html[key]).includes('Demo data'), `${key}: Demo data label`);
       assert.ok(text(html[key]).includes('$425'), `${key}: seed totals`);
     }
@@ -244,7 +245,7 @@ test('guardrail 3: the committed docs/ shows labelled demo data and an unavailab
       assert.ok(text(body).includes(DEMO_NOTE), `${key}: demo note`);
       html[key] = body;
     }
-    for (const key of ['home', 'gift', 'dashboard', 'fees']) {
+    for (const key of ['home', 'gift', 'dashboard']) {
       assert.ok(text(html[key]).includes('Demo data'), `${key}: Demo data label`);
       assert.ok(text(html[key]).includes('$425'), `${key}: seed totals`);
     }

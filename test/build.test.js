@@ -9,16 +9,16 @@ import {
   buildSite, readTree, treeDiff, textTree, brokenLinks, references, attr, elements,
   DEMO_NOTE, NOINDEX, text,
 } from './helpers.js';
-import { checkApiBase, buildApiBase } from '../build.js';
+import { checkApiBase, buildApiBase, buildGoogleClientId } from '../build.js';
 import { previewApiBase } from '../preview.js';
 import { loadApiBase, API_CONFIG_FILE } from '../src/config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = path.join(ROOT, 'docs');
 const HTML_FILES = [
-  '404.html', 'dashboard/maya-turns-8/index.html', 'g/maya-turns-8/give/index.html',
-  'g/maya-turns-8/index.html', 'g/maya-turns-8/thanks/index.html', 'index.html',
-  'start/index.html', 'team/fees/index.html',
+  '404.html', 'admin/fees/index.html', 'dashboard/index.html', 'dashboard/maya-turns-8/index.html',
+  'g/maya-turns-8/give/index.html', 'g/maya-turns-8/index.html', 'g/maya-turns-8/thanks/index.html', 'index.html',
+  'my/index.html', 'start/index.html',
 ];
 
 let fresh;
@@ -43,10 +43,12 @@ function buildCopy() {
   return { dir, remove: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-// Runs `node build.js` in dir with GIFTGROVE_API_BASE unset, or set to apiBase.
+// Runs `node build.js` in dir with GIFTGROVE_API_BASE unset, or set to apiBase
+// (and GIFTGROVE_GOOGLE_CLIENT_ID always unset, so config/google.json is used).
 function runBuild(dir, apiBase) {
   const env = { ...process.env };
   delete env.GIFTGROVE_API_BASE;
+  delete env.GIFTGROVE_GOOGLE_CLIENT_ID;
   if (apiBase !== undefined) env.GIFTGROVE_API_BASE = apiBase;
   return spawnSync(process.execPath, ['build.js'], { cwd: dir, env, encoding: 'utf8' });
 }
@@ -223,7 +225,31 @@ test('R14: the build injects only a public API origin, exactly as given', async 
   }
 });
 
-test('R15: all 8 built pages have noindex and the demo note; robots.txt and .nojekyll exist', () => {
+test('sign-in config: no client ID means no Google anywhere in the pages; with one, only the GIS sources are added', async () => {
+  for (const f of HTML_FILES) {
+    const html = docs[f].toString('utf8');
+    assert.ok(!html.includes('accounts.google.com'), `${f}: no Google with the client ID unset`);
+    assert.ok(text(html).includes('Sign-in is not set up'), `${f}: says sign-in is not set up`);
+  }
+  assert.equal(buildGoogleClientId({}), '', 'config/google.json is empty until the owner adds the ID');
+  assert.equal(buildGoogleClientId({ GIFTGROVE_GOOGLE_CLIENT_ID: '1-abc.apps.googleusercontent.com' }), '1-abc.apps.googleusercontent.com');
+  await assert.rejects(buildSite('', 'not-a-client-id'), /GIFTGROVE_GOOGLE_CLIENT_ID/);
+  const id = '123-abc.apps.googleusercontent.com';
+  const site = await buildSite('https://api.example', id);
+  try {
+    for (const f of HTML_FILES) {
+      const html = readTree(site.dir)[f].toString('utf8');
+      assert.equal(cspOf(html), "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; img-src 'self' data:; connect-src https://api.example https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; form-action 'self'", f);
+      assert.equal(attr(/<meta\b[^>]*name="giftgrove-google-client"[^>]*>/.exec(html)[0], 'content'), id, f);
+      assert.ok(html.includes('<script src="https://accounts.google.com/gsi/client" async></script>'), f);
+      assert.ok(html.includes('data-gis-button'), f);
+    }
+  } finally {
+    site.remove();
+  }
+});
+
+test('R15: all 10 built pages have noindex and the demo note; robots.txt and .nojekyll exist', () => {
   for (const f of HTML_FILES) {
     const html = docs[f].toString('utf8');
     assert.ok(html.includes(NOINDEX), `${f}: noindex`);

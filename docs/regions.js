@@ -4,7 +4,7 @@
 import { esc, site, formatDate, giftProgress } from './layout.js';
 import { quote, formatUSD, formatWhole } from './fees.js';
 import { summaryHTML } from './summary.js';
-import { giftPage, summary, feeRevenue } from './data.js';
+import { giftPage, summary } from './data.js';
 
 // Prerendered next to seed data; app.js removes it once live gifts load.
 export const DEMO_LABEL = '<p class="badge demo-data" data-demo-label>Demo data</p>';
@@ -16,6 +16,8 @@ export const UNAVAILABLE = 'Payments are unavailable right now.';
 export const BALANCES_UNAVAILABLE = 'Booked balances are unavailable right now.';
 export const NOT_YET_BOOKED = 'Not yet booked in FinTekkers.';
 export const PAGES_UNAVAILABLE = 'Gift pages cannot be created right now.';
+export const DASHBOARD_SIGNIN = 'Log in to see this dashboard';
+export const ADMINS_ONLY = 'Admins only';
 
 // Raised amount, progress bar and gift count (home sample card and gift page).
 export function progressHTML(gifts) {
@@ -49,18 +51,16 @@ export function giftRowsHTML(gifts) {
     .join('\n        ');
 }
 
-// The three totals cards on Fee revenue.
-export function feeStatsHTML(gifts) {
-  const r = feeRevenue(gifts);
+// The three totals cards on Fee revenue, from GET /api/admin/fees' fees.
+export function feeStatsHTML(r) {
   return `<div class="card stat"><p class="stat-label">Fee revenue</p><p class="stat-value">${formatUSD(r.feeCents)}</p></div>
   <div class="card stat"><p class="stat-label">Card processing passed through</p><p class="stat-value">${formatUSD(r.processingCents)}</p></div>
   <div class="card stat"><p class="stat-label">Gift pages</p><p class="stat-value">${r.pages}</p></div>`;
 }
 
-// The by-page rows on Fee revenue.
-export function feeRowsHTML(gifts) {
-  return feeRevenue(gifts)
-    .rows.map(
+// The by-page rows on Fee revenue, from GET /api/admin/fees' fees.
+export function feeRowsHTML(fees) {
+  return fees.rows.map(
       (row) => `<tr><th scope="row"><a class="text-link" href="${site(`/g/${esc(row.slug)}/`)}">${esc(row.title)}</a></th><td class="num">${row.count}</td><td class="num">${formatUSD(row.givenCents)}</td><td class="num">${formatUSD(row.feeCents)}</td><td class="num">${formatUSD(row.processingCents)}</td></tr>`,
     )
     .join('\n        ');
@@ -101,8 +101,6 @@ export function regionsHTML(gifts) {
     wall: wallHTML(gifts),
     'dashboard-stats': dashboardStatsHTML(gifts),
     'gift-rows': giftRowsHTML(gifts),
-    'fee-stats': feeStatsHTML(gifts),
-    'fee-rows': feeRowsHTML(gifts),
   };
 }
 
@@ -165,7 +163,8 @@ export function valueTodayHTML(balances) {
   return `${label}<p class="stat-value">${formatUSD(total)}</p><p class="hint">${at}</p>${readAtHTML(balances)}`;
 }
 
-// Fee revenue: the "Gift grove revenue" portfolio, as booked.
+// Fee revenue: the "Gift grove revenue" portfolio, as booked (the ledger of
+// GET /api/admin/fees, in the same shape as the balances).
 export function bookedRevenueHTML(balances) {
   const note = balancesNote(balances);
   if (note) return note;
@@ -184,8 +183,88 @@ export function balanceRegionsHTML(balances) {
   return {
     holdings: holdingsHTML(balances),
     'value-today': valueTodayHTML(balances),
-    'booked-revenue': bookedRevenueHTML(balances),
   };
+}
+
+// My gift pages: the organiser's pages (from GET /api/my/pages), or null when
+// signed out. The example dashboard is always listed last.
+export function myPagesHTML(pages) {
+  const example = `<li class="card page-card">
+    <p class="eyebrow">Example</p>
+    <h2>${esc(giftPage.title)}</h2>
+    <p class="hint">The demo gift page. Anyone can open its dashboard.</p>
+    <p class="actions"><a class="btn btn-ghost" href="${site(`/dashboard/${giftPage.slug}/`)}">Example: ${esc(giftPage.title)}</a></p>
+  </li>`;
+  let intro;
+  if (pages === null) intro = '<p class="status" role="status">Sign in with Google to see your gift pages.</p>';
+  else if (pages.length === 0) intro = `<p class="status" role="status">You have no gift pages yet. <a class="text-link" href="${site('/start/')}">Start a gift page</a></p>`;
+  else intro = '';
+  const own = (pages ?? []).map((p) => `<li class="card page-card">
+    <h2>${esc(p.title)}</h2>
+    <p class="hint">FinTekkers portfolio ${esc(p.portfolio)} · ${p.booking === 'done' ? 'set up' : 'being set up'}</p>
+    <p class="actions"><a class="btn btn-primary" href="${site(`/dashboard/?page=${encodeURIComponent(p.slug)}`)}">Open dashboard</a></p>
+  </li>`);
+  return `${intro}<ul class="page-list">${[...own, example].join('\n  ')}</ul>`;
+}
+
+// Shown on a dashboard for anyone but its owner (the API said 401 or 403).
+export function signInNeededHTML() {
+  return `<section class="card thanks"><h1>${esc(DASHBOARD_SIGNIN)}</h1>
+  <p class="lede">Only the organiser who made this gift page can open its dashboard. Sign in with Google from the menu.</p>
+  <p class="actions"><a class="btn btn-ghost" href="${site('/my/')}">My gift pages</a></p>
+</section>`;
+}
+
+// An owner's dashboard, from GET /api/pages/:slug/dashboard.
+export function ownerDashboardHTML({ page, gifts, example }) {
+  return `<header class="page-head">
+  <p class="eyebrow">${example ? 'Example' : 'My gift page'}</p>
+  <h1>${esc(page.title)}</h1>
+  <p class="lede">FinTekkers portfolio ${esc(page.portfolio)} · ${page.booking === 'done' ? 'set up' : 'being set up'}</p>
+</header>
+<section class="stats" aria-label="Totals">
+  ${dashboardStatsHTML(gifts)}
+  <div class="card stat"><p class="stat-label">Goal</p><p class="stat-value">${formatWhole(page.goalCents)}</p></div>
+  <div class="card stat"><p class="stat-label">Payout</p><p class="stat-value">${formatDate(page.payoutDate, { short: true })}</p><p class="hint">To your bank (test)</p></div>
+</section>
+<section class="card" aria-labelledby="gifts-title">
+  <h2 id="gifts-title">Gifts</h2>
+  ${gifts.length ? `<div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">From</th><th scope="col" class="num">Gift</th><th scope="col">Message</th></tr></thead>
+      <tbody>
+        ${giftRowsHTML(gifts)}
+      </tbody>
+    </table>
+  </div>` : '<p class="status" role="status">No gifts yet.</p>'}
+</section>`;
+}
+
+// Fee revenue for anyone who is not an admin (the API said 401 or 403).
+export function adminsOnlyHTML() {
+  return `<p class="status" role="status">${esc(ADMINS_ONLY)}</p>`;
+}
+
+// Fee revenue for an admin, from GET /api/admin/fees.
+export function adminFeesHTML({ fees, ledger }) {
+  return `<section class="stats" aria-label="Totals">
+  ${feeStatsHTML(fees)}
+</section>
+<section class="card" aria-labelledby="booked-revenue-title">
+  <h2 id="booked-revenue-title">Gift grove revenue in FinTekkers</h2>
+  ${bookedRevenueHTML(ledger)}
+</section>
+<section class="card" aria-labelledby="by-page-title">
+  <h2 id="by-page-title">By gift page</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Gift page</th><th scope="col" class="num">Gifts</th><th scope="col" class="num">Gifted</th><th scope="col" class="num">Fee</th><th scope="col" class="num">Card processing</th></tr></thead>
+      <tbody>
+        ${feeRowsHTML(fees)}
+      </tbody>
+    </table>
+  </div>
+</section>`;
 }
 
 // Start: the answer to Create gift page (createPage() in live.js).

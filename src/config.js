@@ -33,6 +33,27 @@ export function loadApiBase(file = API_CONFIG_FILE) {
   return config.apiBase;
 }
 
+export const GOOGLE_CONFIG_FILE = fileURLToPath(new URL('../config/google.json', import.meta.url));
+
+export const GOOGLE_CLIENT_ID_RE = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/;
+
+// The public Google OAuth client ID for Sign in with Google, from
+// config/google.json ('' = sign-in not set up). Only `npm run build` reads it.
+// It is public config: there is no client secret anywhere.
+export function loadGoogleClientId(file = GOOGLE_CONFIG_FILE) {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw new Error(`${file}: ${err.message}`);
+  }
+  const ok = config !== null && typeof config === 'object' && !Array.isArray(config) &&
+    Object.keys(config).length === 1 && Object.hasOwn(config, 'clientId') && typeof config.clientId === 'string' &&
+    (config.clientId === '' || GOOGLE_CLIENT_ID_RE.test(config.clientId));
+  if (!ok) throw new Error(`${file}: clientId must be empty or a Google client ID (…apps.googleusercontent.com) and the only key`);
+  return config.clientId;
+}
+
 export const TBIL_CLOSES_FILE = fileURLToPath(new URL('../config/tbil-closes.json', import.meta.url));
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

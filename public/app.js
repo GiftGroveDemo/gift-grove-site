@@ -3,15 +3,75 @@
 // functions in live.js and regions.js; this file only touches the DOM.
 // The build copies src/*.js next to this file, so the imports are relative.
 import { summaryHTML } from './summary.js';
-import { bankHTML, thanksHTML, startStatusHTML } from './regions.js';
+import { bankHTML, thanksHTML, startStatusHTML, myPagesHTML } from './regions.js';
+import { authHTML } from './layout.js';
 import {
   apiBase, loadLive, liveRegions, payState, paymentFields, submitPayment, loadPayment, thanksUrl, prefill,
-  renderBalances, balanceElements, startFields, createPage,
+  renderBalances, balanceElements, startFields, createPage, googleClientId, signIn, signOut, loadMyPages,
+  loadDashboard, dashboardView, loadAdminFees, adminFeesView,
 } from './live.js';
 
 const SITE_ROOT = new URL('./', import.meta.url);
 const base = apiBase(document);
+const clientId = googleClientId(document);
 const params = new URLSearchParams(location.search);
+
+// The organiser's session: { token, expiresAt, user } in sessionStorage
+// (this tab only). The token is sent only as a Bearer request header, by
+// live.js; it never goes in a URL, a cookie or long-lived storage.
+const SESSION_KEY = 'giftgrove.session';
+function endSession() {
+  try {
+    sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // No storage: nothing to clear.
+  }
+}
+function readSession() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? 'null');
+    if (s && typeof s.token === 'string' && Date.parse(s.expiresAt) > Date.now()) return s;
+  } catch {
+    // Unreadable or no storage: treated as signed out.
+  }
+  endSession();
+  return null;
+}
+const session = readSession();
+
+// Nav: Log out when signed in, else Google's button (when a client ID and an
+// API were built in). Google's credential goes to the API once and is dropped.
+const authSlot = document.querySelector('[data-auth]');
+if (authSlot) {
+  authSlot.innerHTML = authHTML(session?.user ?? null, Boolean(clientId && base));
+  authSlot.querySelector('[data-sign-out]')?.addEventListener('click', async (event) => {
+    event.currentTarget.disabled = true;
+    await signOut(base, session.token);
+    endSession();
+    window.google?.accounts?.id?.disableAutoSelect();
+    location.reload();
+  });
+  const slot = authSlot.querySelector('[data-gis-button]');
+  if (slot) {
+    const initGis = () => {
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async (response) => {
+          const result = await signIn(base, response.credential);
+          if (!result.ok) {
+            slot.textContent = result.message;
+            return;
+          }
+          sessionStorage.setItem(SESSION_KEY, JSON.stringify({ token: result.token, expiresAt: result.expiresAt, user: result.user }));
+          location.reload();
+        },
+      });
+      window.google.accounts.id.renderButton(slot, { type: 'standard', size: 'medium', text: 'signin_with', shape: 'pill' });
+    };
+    if (window.google?.accounts?.id) initGis();
+    else window.onGoogleLibraryLoad = initGis;
+  }
+}
 
 // Give: prefill from the query, update the summary in place when a pill
 // changes (summaryHTML() is the same function the build uses), show the
@@ -79,7 +139,7 @@ if (form) {
   });
 }
 
-// Gift page, home, My gift page, Fee revenue: swap the demo gifts for live ones.
+// Gift page, home and the example dashboard: swap the demo gifts for live ones.
 const regions = document.querySelectorAll('[data-region]');
 if (regions.length) {
   loadLive(base).then((live) => {
@@ -92,26 +152,61 @@ if (regions.length) {
   });
 }
 
-// My gift page and Fee revenue: the balances read back from FinTekkers.
+// The example dashboard: the balances read back from FinTekkers.
 const balanceRegions = balanceElements(document);
 if (Object.keys(balanceRegions).length) renderBalances(balanceRegions, base);
 
-// Start: with an API, Create gift page creates the page (and its portfolio)
-// through the API. Without one, the form opens the example page as before.
+// Start: with an API, Create gift page creates the signed-in organiser's page
+// (and its portfolio) through the API; signed out, it asks them to sign in.
+// Without an API, the form opens the example page as before.
 const startForm = document.querySelector('[data-start-form]');
 if (startForm && base) {
   const status = startForm.querySelector('[data-start-status]');
   const button = startForm.querySelector('button[type="submit"]');
   startForm.elements.namedItem('idempotency_key').value = crypto.randomUUID();
+  if (!session) {
+    button.disabled = true;
+    startForm.querySelector('[data-start-signin]').hidden = false;
+  }
   startForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (!session) return;
     button.disabled = true;
-    const result = await createPage(base, startFields(new FormData(startForm)));
+    const result = await createPage(base, startFields(new FormData(startForm)), undefined, session.token);
+    if (result.status === 401) endSession();
     status.innerHTML = startStatusHTML(result);
     // Keep the reference after a failure, so a retry cannot create twice; a
     // created page frees the form for the next one.
     if (result.ok) startForm.elements.namedItem('idempotency_key').value = crypto.randomUUID();
     button.disabled = false;
+  });
+}
+
+// My gift pages: the signed-in organiser's own pages.
+const myPages = document.querySelector('[data-my-pages]');
+if (myPages && session) {
+  loadMyPages(base, session.token).then((result) => {
+    if (result.ok) myPages.innerHTML = myPagesHTML(result.pages);
+    else if (result.status === 401) endSession();
+  });
+}
+
+// An organiser's dashboard (?page=<slug>): only the owner gets it from the
+// API; anyone else sees "Log in to see this dashboard".
+const ownerDashboard = document.querySelector('[data-owner-dashboard]');
+if (ownerDashboard) {
+  loadDashboard(base, params.get('page'), session?.token ?? '').then((result) => {
+    if (!result.ok && result.status === 401 && session) endSession();
+    ownerDashboard.innerHTML = dashboardView(result);
+  });
+}
+
+// Fee revenue: the figures only come from the admin route; everyone else
+// keeps "Admins only".
+const adminFees = document.querySelector('[data-admin-fees]');
+if (adminFees && session) {
+  loadAdminFees(base, session.token).then((result) => {
+    adminFees.innerHTML = adminFeesView(result);
   });
 }
 

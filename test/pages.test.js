@@ -4,7 +4,7 @@ import {
   buildSite, startSite, get, text, elements, elementWith, attr, internalLinks, SITE,
   FOOTER_LINES, DEMO_NOTE, VIEWPORT, NOINDEX,
 } from './helpers.js';
-import { bankHTML } from '../src/regions.js';
+import { bankHTML, myPagesHTML, signInNeededHTML, adminsOnlyHTML } from '../src/regions.js';
 
 // The pages run from a fresh build with no API, served under /gift-grove-site/ as on Pages.
 const SCREENS = {
@@ -13,11 +13,13 @@ const SCREENS = {
   gift: `${SITE}/g/maya-turns-8/`,
   give: `${SITE}/g/maya-turns-8/give/`,
   dashboard: `${SITE}/dashboard/maya-turns-8/`,
-  fees: `${SITE}/team/fees/`,
+  my: `${SITE}/my/`,
 };
 
 // Pages no plain link reaches, checked by name (QA R7).
 const EXTRA_PAGES = [
+  `${SITE}/admin/fees/`,
+  `${SITE}/dashboard/?page=leo-2027-03`,
   `${SITE}/g/maya-turns-8/give/?amount=25`,
   `${SITE}/g/maya-turns-8/thanks/?payment=gift_x`,
   `${SITE}/start/?bank=connected`,
@@ -145,9 +147,9 @@ test('Give: four pills, name, message, card box and summary', () => {
   }
 });
 
-test('My gift page: totals, holdings and gifts table', () => {
+test('Example dashboard: totals, holdings and gifts table, labelled as the example', () => {
   const { html, t } = screen('dashboard');
-  for (const s of ['Maya turns 8', 'Given so far $425.00', 'Value today Unavailable',
+  for (const s of ['Example', 'Example dashboard: anyone can open it.', 'Maya turns 8', 'Given so far $425.00', 'Value today Unavailable',
     'Payout 24 Dec 2026', "Where Maya's gifts are"]) {
     assert.ok(t.includes(s), `My gift page lacks "${s}"`);
   }
@@ -160,14 +162,33 @@ test('My gift page: totals, holdings and gifts table', () => {
   assertRowWith(rows, 'The Okafor family', '$75', 'gifts');
 });
 
-test('Fee revenue: totals and a row per gift page', () => {
-  const { html, t } = screen('fees');
-  for (const s of ['Fee revenue $21.25', 'Card processing passed through $13.23', 'Gift pages 1',
-    'Gift grove revenue in FinTekkers Booked balances are unavailable right now.']) {
-    assert.ok(t.includes(s), `Fee revenue lacks "${s}"`);
-  }
-  const row = elements(html, 'tr').find((r) => text(r.inner).includes('Maya turns 8'));
-  assert.equal(text(row.inner), 'Maya turns 8 3 $425.00 $21.25 $13.23');
+test('Fee revenue: the built page has no figures, only "Admins only"', async () => {
+  const { res, html } = await get(srv.base, `${SITE}/admin/fees/`);
+  assert.equal(res.status, 200);
+  const t = text(html);
+  assert.ok(t.includes('Fee revenue') && t.includes('Admins only'), t);
+  assert.equal(text(/<div data-admin-fees>([\s\S]*?)<\/div>/.exec(html)[1]), 'Admins only');
+  for (const figure of ['$21.25', '$13.23', '$425', 'Gift grove revenue in FinTekkers']) assert.ok(!t.includes(figure), figure);
+  assert.ok(text(adminsOnlyHTML()).includes('Admins only'));
+});
+
+test('My gift pages: signed out it lists the example; signed in, the organiser\'s pages and the example', () => {
+  const { html, t } = screen('my');
+  assert.ok(t.includes('Sign in with Google to see your gift pages.'), t);
+  assert.ok(internalLinks(html).links.includes(`${SITE}/dashboard/maya-turns-8/`));
+  assert.ok(t.includes('Example: Maya turns 8'));
+  const empty = text(myPagesHTML([]));
+  assert.ok(empty.includes('You have no gift pages yet.') && empty.includes('Example: Maya turns 8'), empty);
+  const listed = myPagesHTML([{ slug: 'leo-2027-03', title: 'Leo: Birthday', portfolio: 'campaign/leo-2027-03', booking: 'done' }]);
+  assert.ok(listed.includes(`href="${SITE}/dashboard/?page=leo-2027-03"`));
+  assert.ok(text(listed).includes('Leo: Birthday') && text(listed).includes('Example: Maya turns 8'));
+});
+
+test('a gift page dashboard shows "Log in to see this dashboard" until its owner opens it', async () => {
+  const { res, html } = await get(srv.base, `${SITE}/dashboard/?page=leo-2027-03`);
+  assert.equal(res.status, 200);
+  assert.ok(text(html).includes('Log in to see this dashboard'));
+  assert.ok(text(signInNeededHTML()).startsWith('Log in to see this dashboard'));
 });
 
 test('Give journey: Pay is a submit button that app.js sends to the API, unavailable without it', () => {
@@ -208,7 +229,7 @@ test('every internal link and form action answers 200', async () => {
     const { links, forms } = internalLinks(html);
     for (const l of [...links, ...forms]) targets.add(l);
   }
-  for (const path of ['/start/', '/g/maya-turns-8/give/', '/dashboard/maya-turns-8/', '/team/fees/']) {
+  for (const path of ['/start/', '/g/maya-turns-8/give/', '/dashboard/maya-turns-8/', '/my/']) {
     assert.ok(targets.has(SITE + path), `${path} is linked`);
   }
   for (const path of targets) {

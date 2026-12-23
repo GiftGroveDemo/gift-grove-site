@@ -1,9 +1,10 @@
-import { page, esc, site } from '../layout.js';
+import { page, esc, site, formatDate } from '../layout.js';
 import { giftPage, gifts } from '../data.js';
-import { dashboardStatsHTML, giftRowsHTML, holdingsHTML, DEMO_LABEL } from '../regions.js';
+import { dashboardStatsHTML, giftRowsHTML, holdingsHTML, valueTodayHTML, DEMO_LABEL } from '../regions.js';
 
-// The holdings are only ever the balances read back from FinTekkers through
-// the API (public/app.js fills them in); the build has none to show.
+// The holdings and Value today are only ever the balances read back from
+// FinTekkers through the API (public/app.js fills them in); the build has none
+// to show.
 export function render({ gifts: list = gifts, apiBase = '' } = {}) {
   const body = `
 <header class="page-head">
@@ -12,8 +13,10 @@ export function render({ gifts: list = gifts, apiBase = '' } = {}) {
   <p class="lede"><a class="text-link" href="${site(`/g/${giftPage.slug}/`)}">View the public page</a></p>
   ${DEMO_LABEL}
 </header>
-<section class="stats" aria-label="Totals" data-region="dashboard-stats">
-  ${dashboardStatsHTML(list)}
+<section class="stats" aria-label="Totals">
+  <div data-region="dashboard-stats">${dashboardStatsHTML(list)}</div>
+  <div class="card stat" data-balances="value-today">${valueTodayHTML(null)}</div>
+  <div class="card stat"><p class="stat-label">Payout</p><p class="stat-value">${formatDate(giftPage.payoutDate, { short: true })}</p><p class="hint">To your bank (test)</p></div>
 </section>
 <section class="card" aria-labelledby="holdings-title">
   <h2 id="holdings-title">Where ${esc(giftPage.child)}'s gifts are</h2>

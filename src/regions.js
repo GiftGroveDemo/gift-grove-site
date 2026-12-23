@@ -4,10 +4,13 @@
 import { esc, site, formatDate, giftProgress } from './layout.js';
 import { quote, formatUSD, formatWhole } from './fees.js';
 import { summaryHTML } from './summary.js';
-import { giftPage, summary, holdings, feeRevenue } from './data.js';
+import { giftPage, summary, feeRevenue } from './data.js';
 
 // Prerendered next to seed data; app.js removes it once live gifts load.
 export const DEMO_LABEL = '<p class="badge demo-data" data-demo-label>Demo data</p>';
+
+// Next to every FinTekkers figure; it stays when the live figures load.
+export const DEMO_BADGE = '<span class="badge demo-data">Demo data</span>';
 
 export const UNAVAILABLE = 'Payments are unavailable right now.';
 export const BALANCES_UNAVAILABLE = 'Booked balances are unavailable right now.';
@@ -31,13 +34,10 @@ export function wallHTML(gifts) {
     .join('\n    ');
 }
 
-// The three totals cards on My gift page.
+// The Given so far card on My gift page.
 export function dashboardStatsHTML(gifts) {
   const s = summary(gifts);
-  const h = holdings();
-  return `<div class="card stat"><p class="stat-label">Given so far</p><p class="stat-value">${formatUSD(s.givenCents)}</p><p class="hint">${s.count} gifts</p></div>
-  <div class="card stat"><p class="stat-label">Value at ${formatDate(h.date, { short: true })} close</p><p class="stat-value">${formatUSD(h.totalCents)}</p><p class="hint">Latest close we have</p></div>
-  <div class="card stat"><p class="stat-label">Payout</p><p class="stat-value">${formatDate(giftPage.payoutDate, { short: true })}</p><p class="hint">To your bank (test)</p></div>`;
+  return `<div class="card stat"><p class="stat-label">Given so far</p><p class="stat-value">${formatUSD(s.givenCents)}</p><p class="hint">${s.count} gifts</p></div>`;
 }
 
 // The gifts table rows on My gift page.
@@ -106,29 +106,44 @@ export function regionsHTML(gifts) {
   };
 }
 
-// The balances from GET /api/balances: null (no API, or it could not be read),
-// { booked: false } or the read-back figures. Never totals from the site.
+// The balances from GET /api/balances: null (no API, or nothing could be
+// read), { booked: false } or the read-back figures, each with status 'live'
+// or 'stale' (FinTekkers could not be read just now: the last read, with its
+// readAt). Never totals from the site.
 function balancesNote(balances) {
   if (!balances) return `<p class="status" role="status">${esc(BALANCES_UNAVAILABLE)}</p>`;
   const pending = balances.pending ? ` ${balances.pending} booking${balances.pending === 1 ? '' : 's'} still pending.` : '';
-  if (!balances.booked) return `<p class="status" role="status">${esc(NOT_YET_BOOKED)}${esc(pending)}</p>`;
+  if (!balances.booked) return `<p class="status" role="status">${esc(NOT_YET_BOOKED)}${esc(pending)}</p>${readAtHTML(balances)}`;
   return null;
 }
+
+// '2026-12-23T14:05:09.000Z' -> '23 Dec 2026, 14:05 UTC', whatever the
+// browser's time zone.
+export function formatReadAt(iso) {
+  return `${formatDate(iso.slice(0, 10), { short: true })}, ${iso.slice(11, 16)} UTC`;
+}
+
+// Only for stale figures: when they were read.
+export function readAtHTML(balances) {
+  if (balances?.status !== 'stale') return '';
+  return `<p class="hint read-at" role="status">FinTekkers could not be read just now. Last read ${esc(formatReadAt(balances.readAt))}.</p>`;
+}
+
+const priceHTML = (c) => (c ? `$${esc(c.close)} <span class="hint">(close ${formatDate(c.date, { short: true })})</span>` : '—');
 
 // My gift page: where the gifts are, as booked in the page's own portfolio.
 export function holdingsHTML(balances) {
   const note = balancesNote(balances);
   if (note) return note;
   const p = balances.page;
-  const c = balances.close;
-  const price = c ? `$${esc(c.close)} <span class="hint">(close ${formatDate(c.date, { short: true })})</span>` : '—';
   const money = (cents) => (cents === null ? '—' : formatUSD(cents));
-  return `<p class="hint">Read back from FinTekkers portfolio ${esc(p.portfolio)}. Gifted ${formatUSD(p.giftedCents)}.</p>
+  return `<p class="hint">${DEMO_BADGE} Read back from FinTekkers portfolio ${esc(p.portfolio)}. Gifted ${formatUSD(p.giftedCents)}.</p>
+  ${readAtHTML(balances)}
   <div class="table-wrap">
     <table>
       <thead><tr><th scope="col">Holding</th><th scope="col" class="num">Shares</th><th scope="col" class="num">Price</th><th scope="col" class="num">Value</th></tr></thead>
       <tbody>
-        <tr><th scope="row">TBIL</th><td class="num">${esc(p.tbilUnits)}</td><td class="num">${price}</td><td class="num">${money(p.tbilValueCents)}</td></tr>
+        <tr><th scope="row">TBIL</th><td class="num">${esc(p.tbilUnits)}</td><td class="num">${priceHTML(balances.close)}</td><td class="num">${money(p.tbilValueCents)}</td></tr>
         <tr><th scope="row">Cash</th><td class="num">—</td><td class="num">—</td><td class="num">${formatUSD(p.cashCents)}</td></tr>
       </tbody>
       <tfoot><tr><th scope="row">Total</th><td></td><td></td><td class="num">${money(p.totalCents)}</td></tr></tfoot>
@@ -136,17 +151,41 @@ export function holdingsHTML(balances) {
   </div>`;
 }
 
+// My gift page: the Value today card, the holdings' total at the TBIL price.
+export function valueTodayHTML(balances) {
+  const booked = balances?.booked === true;
+  const total = booked ? balances.page.totalCents : null;
+  const label = `<p class="stat-label">Value today${booked ? ` ${DEMO_BADGE}` : ''}</p>`;
+  if (total === null) {
+    const why = !balances ? BALANCES_UNAVAILABLE : booked ? 'No TBIL price from FinTekkers yet.' : NOT_YET_BOOKED;
+    return `${label}<p class="stat-value">Unavailable</p><p class="hint">${esc(why)}</p>${readAtHTML(balances)}`;
+  }
+  const c = balances.close;
+  const at = c ? `TBIL at ${priceHTML(c)}` : 'No TBIL held';
+  return `${label}<p class="stat-value">${formatUSD(total)}</p><p class="hint">${at}</p>${readAtHTML(balances)}`;
+}
+
 // Fee revenue: the "Gift grove revenue" portfolio, as booked.
 export function bookedRevenueHTML(balances) {
   const note = balancesNote(balances);
   if (note) return note;
   const r = balances.revenue;
-  return `<p class="hint">Read back from FinTekkers portfolio ${esc(r.portfolio)}.</p>
+  return `<p class="hint">${DEMO_BADGE} Read back from FinTekkers portfolio ${esc(r.portfolio)}.</p>
+  ${readAtHTML(balances)}
   <dl class="summary-list">
     <div><dt>Fees booked</dt><dd>${formatUSD(r.feeCents)}</dd></div>
     <div><dt>TBIL interest booked</dt><dd>${formatUSD(r.interestCents)}</dd></div>
     <div class="summary-total"><dt>Revenue balance</dt><dd>${formatUSD(r.totalCents)}</dd></div>
   </dl>`;
+}
+
+// Every balances region by its data-balances name.
+export function balanceRegionsHTML(balances) {
+  return {
+    holdings: holdingsHTML(balances),
+    'value-today': valueTodayHTML(balances),
+    'booked-revenue': bookedRevenueHTML(balances),
+  };
 }
 
 // Start: the answer to Create gift page (createPage() in live.js).

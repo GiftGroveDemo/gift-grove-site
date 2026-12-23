@@ -6,7 +6,7 @@ import { summaryHTML } from './summary.js';
 import { bankHTML, thanksHTML, startStatusHTML } from './regions.js';
 import {
   apiBase, loadLive, liveRegions, payState, paymentFields, submitPayment, loadPayment, thanksUrl, prefill,
-  renderBalances, startFields, createPage,
+  renderBalances, balanceElements, startFields, createPage,
 } from './live.js';
 
 const SITE_ROOT = new URL('./', import.meta.url);
@@ -93,9 +93,8 @@ if (regions.length) {
 }
 
 // My gift page and Fee revenue: the balances read back from FinTekkers.
-const holdings = document.querySelector('[data-balances="holdings"]');
-const bookedRevenue = document.querySelector('[data-balances="booked-revenue"]');
-if (holdings || bookedRevenue) renderBalances({ holdings, 'booked-revenue': bookedRevenue }, base);
+const balanceRegions = balanceElements(document);
+if (Object.keys(balanceRegions).length) renderBalances(balanceRegions, base);
 
 // Start: with an API, Create gift page creates the page (and its portfolio)
 // through the API. Without one, the form opens the example page as before.

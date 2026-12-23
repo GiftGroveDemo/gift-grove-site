@@ -1,36 +1,36 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  startServer, get, text, elements, attr, internalLinks,
+  buildSite, startSite, get, text, elements, attr, internalLinks, SITE,
   FOOTER_LINES, DEMO_NOTE, VIEWPORT, NOINDEX,
 } from './helpers.js';
-import { quote, formatUSD } from '../src/fees.js';
+import { bankHTML } from '../src/regions.js';
 
+// The pages run from a fresh build with no API, served under /gift-grove-site/ as on Pages.
 const SCREENS = {
-  home: '/',
-  start: '/start',
-  gift: '/g/maya-turns-8',
-  give: '/g/maya-turns-8/give',
-  dashboard: '/dashboard/maya-turns-8',
-  fees: '/team/fees',
+  home: `${SITE}/`,
+  start: `${SITE}/start/`,
+  gift: `${SITE}/g/maya-turns-8/`,
+  give: `${SITE}/g/maya-turns-8/give/`,
+  dashboard: `${SITE}/dashboard/maya-turns-8/`,
+  fees: `${SITE}/team/fees/`,
 };
 
 // Pages no plain link reaches, checked by name (QA R7).
 const EXTRA_PAGES = [
-  '/g/maya-turns-8/give?amount=25',
-  '/g/maya-turns-8/give?amount=50',
-  '/g/maya-turns-8/give?amount=100',
-  '/g/maya-turns-8/give?amount=250',
-  '/g/maya-turns-8/thanks?amount=50&name=Ana',
-  '/start?bank=connected',
+  `${SITE}/g/maya-turns-8/give/?amount=25`,
+  `${SITE}/g/maya-turns-8/thanks/?payment=gift_x`,
+  `${SITE}/start/?bank=connected`,
 ];
 
+let built;
 let srv;
 const crawled = new Map(); // path -> { status, html }
 
 before(async () => {
-  srv = await startServer();
-  const queue = ['/'];
+  built = await buildSite('');
+  srv = await startSite(built.dir);
+  const queue = [`${SITE}/`];
   while (queue.length) {
     const path = queue.shift();
     if (crawled.has(path)) continue;
@@ -41,7 +41,10 @@ before(async () => {
     }
   }
 });
-after(() => srv.close());
+after(async () => {
+  await srv.close();
+  built.remove();
+});
 
 function screen(key) {
   const page = crawled.get(SCREENS[key]);
@@ -82,7 +85,7 @@ test('every crawled and listed page answers 200 with the shared shell', async ()
 });
 
 test('the 404 page still has the shared shell', async () => {
-  const { res, html } = await get(srv.base, '/no-such-page');
+  const { res, html } = await get(srv.base, `${SITE}/no-such-page`);
   assert.equal(res.status, 404);
   assertShell('/no-such-page', html);
 });
@@ -109,19 +112,21 @@ test('Start: fields, money panel, payout date and Connect bank (test)', async ()
     'Where the money goes', 'Payout date', 'Connect bank (test)']) {
     assert.ok(t.includes(s), `Start lacks "${s}"`);
   }
-  const { html } = await get(srv.base, '/start?bank=connected');
-  assert.ok(text(html).includes('Bank connected (test)'));
+  // The static page shows Connect bank; app.js swaps in bankHTML(true) for ?bank=connected.
+  const { html } = await get(srv.base, `${SITE}/start/?bank=connected`);
+  assert.ok(html.includes(`<div data-bank>${bankHTML(false)}</div>`));
+  assert.ok(text(bankHTML(true)).includes('Bank connected (test)'));
 });
 
 test('Gift page: photo, title, note, messages wall and side card', () => {
   const { html, t } = screen('gift');
-  assert.match(html, /<img\b[^>]*src="\/img\/maya.svg"/);
+  assert.match(html, /<img\b[^>]*src="\/gift-grove-site\/img\/maya.svg"/);
   for (const s of ['Maya turns 8', 'Maya is turning 8', 'Messages for Maya', '$425 of $1,000',
     '3 gifts · payout 25 December 2026', 'Give', 'Copy link', 'Demo QR code']) {
     assert.ok(t.includes(s) || html.includes(s), `gift page lacks "${s}"`);
   }
   assert.match(html, /<progress\b[^>]*value="425"[^>]*max="1000"/);
-  assert.match(html, /<img\b[^>]*src="\/img\/qr-demo.svg"/);
+  assert.match(html, /<img\b[^>]*src="\/gift-grove-site\/img\/qr-demo.svg"/);
   const wall = elements(html, 'li').filter((li) => /message/.test(li.attrs));
   assert.equal(wall.length, 3);
   assertRowWith(wall, 'Grandma Rose', '$250', 'wall');
@@ -163,39 +168,16 @@ test('Fee revenue: totals and a row per gift page', () => {
   assert.equal(text(row.inner), 'Maya turns 8 3 $425.00 $21.25 $13.23');
 });
 
-test('Give journey: Pay submits the page form and lands on thank-you', async () => {
-  const { html } = await get(srv.base, '/g/maya-turns-8/give?amount=50');
+test('Give journey: Pay is a submit button that app.js sends to the API, unavailable without it', () => {
+  const { html } = screen('give');
   const [form] = elements(html, 'form');
   const pay = elements(form.inner, 'button').find((b) => text(b.inner).startsWith('Pay'));
   assert.ok(pay, 'Pay button');
-  const method = (attr(pay.attrs, 'formmethod') || attr(form.attrs, 'method') || 'get').toUpperCase();
-  const action = attr(pay.attrs, 'formaction') || attr(form.attrs, 'action');
-  assert.equal(method, 'POST');
-
-  // Build the body from the page's own fields, as a browser would.
-  const body = new URLSearchParams();
-  for (const m of form.inner.matchAll(/<input\b[^>]*>/g)) {
-    const name = attr(m[0], 'name');
-    if (!name) continue;
-    if (attr(m[0], 'type') === 'radio' && !/\schecked\b/.test(m[0])) continue;
-    body.set(name, name === 'name' ? 'Ana' : attr(m[0], 'value') ?? '');
-  }
-  assert.ok(form.inner.includes('name="message"'));
-  body.set('message', 'Happy birthday!');
-  assert.equal(body.get('amount'), '50');
-
-  const res = await fetch(srv.base + action, { method, body, redirect: 'manual' });
-  assert.equal(res.status, 303);
-  const location = res.headers.get('location');
-  assert.match(location, /^\/g\/maya-turns-8\/thanks\?/);
-
-  const thanks = await get(srv.base, location);
-  assert.equal(thanks.res.status, 200);
-  const t = text(thanks.html);
-  const q = quote(5000);
-  assert.ok(t.includes('Thank you, Ana!'));
-  assert.ok(t.includes(`Your ${formatUSD(q.giftCents)} gift is on its way to Maya.`));
-  assert.ok(t.includes(`You paid ${formatUSD(q.totalCents)}.`), 'You paid $54.25');
+  assert.equal(attr(pay.attrs, 'type'), 'submit');
+  assert.ok(/\sdata-pay\b/.test(pay.attrs) && /\sdisabled\b/.test(pay.attrs), 'Pay waits for the API');
+  assert.equal(attr(pay.attrs, 'formmethod'), null, 'no form post: Pages cannot take one');
+  assert.ok(text(form.inner).includes('Payments are unavailable right now.'));
+  assert.equal(attr(form.attrs, 'action'), `${SITE}/g/maya-turns-8/give/`);
 });
 
 test('no inline styles or scripts; scripts are served as JavaScript', async () => {
@@ -209,14 +191,14 @@ test('no inline styles or scripts; scripts are served as JavaScript', async () =
       assert.equal(s.inner.trim(), '');
     }
   }
-  for (const path of ['/app.js', '/fees.js', '/summary.js', '/html.js']) {
+  for (const path of ['app.js', 'fees.js', 'summary.js', 'html.js', 'layout.js', 'data.js', 'regions.js', 'live.js'].map((f) => `${SITE}/${f}`)) {
     const res = await fetch(srv.base + path);
     assert.equal(res.status, 200, path);
     assert.match(res.headers.get('content-type'), /^text\/javascript/, path);
   }
 });
 
-test('every internal link and form action answers 200 or 303', async () => {
+test('every internal link and form action answers 200', async () => {
   const targets = new Set();
   const pages = [...crawled.values()].map((p) => p.html);
   for (const path of EXTRA_PAGES) pages.push((await get(srv.base, path)).html);
@@ -224,17 +206,17 @@ test('every internal link and form action answers 200 or 303', async () => {
     const { links, forms } = internalLinks(html);
     for (const l of [...links, ...forms]) targets.add(l);
   }
-  for (const path of ['/start', '/g/maya-turns-8/give', '/dashboard/maya-turns-8', '/team/fees']) {
-    assert.ok(targets.has(path), `${path} is linked`);
+  for (const path of ['/start/', '/g/maya-turns-8/give/', '/dashboard/maya-turns-8/', '/team/fees/']) {
+    assert.ok(targets.has(SITE + path), `${path} is linked`);
   }
   for (const path of targets) {
     const { res } = await get(srv.base, path);
-    assert.ok([200, 303].includes(res.status), `${path} answered ${res.status}`);
+    assert.equal(res.status, 200, `${path} answered ${res.status}`);
   }
 });
 
 test('robots.txt disallows everything', async () => {
-  const { res, html: body } = await get(srv.base, '/robots.txt');
+  const { res, html: body } = await get(srv.base, `${SITE}/robots.txt`);
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /^text\/plain/);
   const lines = body.split(/\r?\n/);
@@ -244,7 +226,7 @@ test('robots.txt disallows everything', async () => {
 
 test('keyboard basics: labelled fields, native radios, button Pay, no positive tabindex', async () => {
   const pages = [...crawled.values()].map((p) => p.html);
-  pages.push((await get(srv.base, '/start?bank=connected')).html);
+  pages.push((await get(srv.base, `${SITE}/start/?bank=connected`)).html);
   for (const html of pages) {
     assert.doesNotMatch(html, /tabindex="[1-9]/);
     for (const m of html.matchAll(/<(input|select|textarea)\b([^>]*)>/g)) {

@@ -1,12 +1,12 @@
-// Gift grove demo server. No dependencies and no external calls. Paid test
-// gifts are kept in the app's own store (src/store.js), nothing else.
+// The Gift grove API: JSON only, for the static site on GitHub Pages. No
+// dependencies and no external calls. Paid test gifts are kept in the API's
+// own store (src/store.js), nothing else. The pages themselves are built into
+// docs/ by build.js.
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import { page, esc } from './src/layout.js';
 import { giftPage, giftList } from './src/data.js';
 import { quote } from './src/fees.js';
 import { loadFeeBps } from './src/config.js';
@@ -14,163 +14,127 @@ import { createStore } from './src/store.js';
 import { createBus, PAYMENT_SUCCEEDED } from './src/events.js';
 import { charge, TEST_CARDS } from './src/mockPayments.js';
 import { register as registerSavePayment } from './src/handlers/savePayment.js';
-import * as home from './src/pages/home.js';
-import * as start from './src/pages/start.js';
-import * as gift from './src/pages/gift.js';
-import * as give from './src/pages/give.js';
-import * as dashboard from './src/pages/dashboard.js';
-import * as teamFees from './src/pages/team-fees.js';
+import { pillCents, MAX_NAME, MAX_MESSAGE } from './src/pages/give.js';
+import { parseOrigins, isAllowedOrigin, corsHeaders } from './src/cors.js';
+import { createLimiter, clientKey } from './src/rateLimit.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 8 * 1024;
 const DEFAULT_STORE_FILE = path.join(ROOT, 'data', 'store.json');
 const KEY_RE = /^[A-Za-z0-9-]{8,64}$/;
+const PAYMENT_PATH_RE = /^\/api\/payments\/([A-Za-z0-9_-]{1,80})$/;
 
 const HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow',
-  'Content-Security-Policy':
-    "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
+  'Content-Type': 'application/json; charset=utf-8',
+  Vary: 'Origin',
 };
 
-const TYPES = {
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
-};
+const fail = (status, error, message, headers) => ({ status, body: { error, message }, headers });
 
-// Fixed allow-list of static files: URL path -> file in the repo.
-const STATIC = {
-  '/robots.txt': 'public/robots.txt',
-  '/styles.css': 'public/styles.css',
-  '/app.js': 'public/app.js',
-  '/fees.js': 'src/fees.js',
-  '/summary.js': 'src/summary.js',
-  '/html.js': 'src/html.js',
-  '/img/maya.svg': 'public/img/maya.svg',
-  '/img/qr-demo.svg': 'public/img/qr-demo.svg',
-  '/fonts/fraunces-600.woff2': 'public/fonts/fraunces-600.woff2',
-  '/fonts/plus-jakarta-sans-400.woff2': 'public/fonts/plus-jakarta-sans-400.woff2',
-  '/fonts/plus-jakarta-sans-600.woff2': 'public/fonts/plus-jakarta-sans-600.woff2',
-  '/fonts/plus-jakarta-sans-700.woff2': 'public/fonts/plus-jakarta-sans-700.woff2',
-};
+// What GET /api/payments/:id and POST /api/payments return: never the
+// payment reference, the message or anything about the card but its last 4.
+const publicPayment = (p) => ({
+  id: p.id,
+  pageId: p.pageId,
+  giftCents: p.giftCents,
+  processingCents: p.processingCents,
+  feeCents: p.feeCents,
+  totalCents: p.totalCents,
+  feeBps: p.feeBps,
+  last4: p.last4,
+  guestName: p.guestName,
+  createdAt: p.createdAt,
+});
 
-const GIFT = `/g/${giftPage.slug}`;
+function getQuote(url, req, ctx) {
+  const gift = url.searchParams.get('gift') ?? '';
+  const cents = /^\d{1,9}$/.test(gift) ? Number(gift) : 0;
+  try {
+    const q = quote(cents, { feeBps: ctx.feeBps });
+    return {
+      status: 200,
+      body: { giftCents: q.giftCents, processingCents: q.processingCents, feeCents: q.feeCents, totalCents: q.totalCents, feeBps: q.feeBps },
+    };
+  } catch {
+    return { status: 400, body: { error: 'invalid_gift' } };
+  }
+}
 
-// The page's gifts: seed gifts plus the payments in this server's store.
-const giftsOf = (ctx) => giftList(ctx.store.listPayments(giftPage.slug));
-
-// Page routes: path -> { get, post? }. A handler takes (url, req, ctx) and
-// returns HTML for a 200, or { status, html, headers }. ctx is { store, bus, feeBps }.
-const PAGES = {
-  '/': { get: (url, req, ctx) => home.render({ gifts: giftsOf(ctx) }) },
-  '/start': {
-    get: (url, req, ctx) => start.render({ bankConnected: url.searchParams.get('bank') === 'connected', feeBps: ctx.feeBps }),
-  },
-  [GIFT]: { get: (url, req, ctx) => gift.render({ gifts: giftsOf(ctx) }) },
-  [`${GIFT}/give`]: {
-    get: (url, req, ctx) =>
-      give.render({
-        amountCents: give.pillCents(url.searchParams.get('amount')) ?? give.DEFAULT_CENTS,
-        name: (url.searchParams.get('name') ?? '').slice(0, give.MAX_NAME),
-        message: (url.searchParams.get('message') ?? '').slice(0, give.MAX_MESSAGE),
-        payWith: give.testCard(url.searchParams.get('pay_with')) ?? TEST_CARDS.success,
-        feeBps: ctx.feeBps,
-      }),
-    post: postGive,
-  },
-  [`${GIFT}/thanks`]: { get: getThanks },
-  [`/dashboard/${giftPage.slug}`]: { get: (url, req, ctx) => dashboard.render({ gifts: giftsOf(ctx) }) },
-  '/team/fees': { get: (url, req, ctx) => teamFees.render({ gifts: giftsOf(ctx), feeBps: ctx.feeBps }) },
-};
-
-// JSON routes: path -> GET handler returning { status, body }.
-const API = {
-  '/api/quote': (url, ctx) => {
-    const gift = url.searchParams.get('gift') ?? '';
-    const cents = /^\d{1,9}$/.test(gift) ? Number(gift) : 0;
-    try {
-      const q = quote(cents, { feeBps: ctx.feeBps });
-      return {
-        status: 200,
-        body: { giftCents: q.giftCents, processingCents: q.processingCents, feeCents: q.feeCents, totalCents: q.totalCents, feeBps: q.feeBps },
-      };
-    } catch {
-      return { status: 400, body: { error: 'invalid_gift' } };
-    }
-  },
-};
-
-function errorPage(status, title, text) {
+// The page's gifts: seed gifts plus the payments in this API's store.
+function getGifts(url, req, ctx) {
   return {
-    status,
-    html: page({
-      title,
-      body: `<section class="card thanks"><h1>${esc(title)}</h1><p class="lede">${esc(text)}</p><p class="actions"><a class="btn btn-primary" href="/">Go to the home page</a></p></section>`,
-    }),
+    status: 200,
+    body: { pageId: giftPage.slug, feeBps: ctx.feeBps, gifts: giftList(ctx.store.listPayments(giftPage.slug)) },
   };
 }
 
-const thanksFor = (payment) => ({
-  status: 303,
-  headers: { Location: `${GIFT}/thanks?${new URLSearchParams({ payment: payment.id })}` },
-  html: '',
-});
-
-function getThanks(url, req, ctx) {
-  if (url.searchParams.has('payment')) {
-    const p = ctx.store.findPayment(url.searchParams.get('payment'));
-    if (!p || p.pageId !== giftPage.slug) return errorPage(404, 'Gift not found', 'We could not find that gift.');
-    return give.renderThanks({ amountCents: p.giftCents, name: p.guestName, feeBps: p.feeBps, last4: p.last4 });
-  }
-  const amountCents = give.pillCents(url.searchParams.get('amount'));
-  const name = url.searchParams.get('name') ?? '';
-  if (amountCents === null) return errorPage(400, 'Bad request', 'That gift amount is not one of the choices.');
-  if (name.length > give.MAX_NAME) return errorPage(400, 'Bad request', 'That name is too long.');
-  return give.renderThanks({ amountCents, name: name.trim() });
+function getPayment(url, req, ctx, id) {
+  const p = ctx.store.findPayment(id);
+  if (!p || p.pageId !== giftPage.slug) return fail(404, 'not_found', 'We could not find that gift.');
+  return { status: 200, body: { payment: publicPayment(p) } };
 }
 
-// Pay: the mock test-mode checkout. Everything after the body is read runs
-// synchronously, so two submits with the same key cannot both pass the
+// Pay: the mock test-mode checkout. The rate limit comes first, so a limited
+// request is never read or charged. Everything after the body is read runs
+// synchronously, so two requests with the same key cannot both pass the
 // duplicate check. The card number is never stored, logged or echoed.
-async function postGive(url, req, ctx) {
-  const raw = await readBody(req);
-  if (raw === null) return errorPage(413, 'Too large', 'That form was too large to send.');
-  const form = new URLSearchParams(raw);
-  const amountCents = give.pillCents(form.get('amount'));
-  const name = (form.get('name') ?? '').trim();
-  const message = form.get('message') ?? '';
-  // The Give page always sends a card and a key; without them it is the page's default card and a new gift.
-  const cardNumber = form.get('pay_with') ?? TEST_CARDS.success;
-  const key = form.get('idempotency_key') || randomUUID();
-  if (amountCents === null) return errorPage(400, 'Bad request', 'Please choose one of the gift amounts.');
-  if (name.length > give.MAX_NAME || message.length > give.MAX_MESSAGE) {
-    return errorPage(400, 'Bad request', 'Your name or message is too long.');
+async function postPayment(url, req, ctx) {
+  const limit = ctx.limiter.hit(clientKey(req, ctx.trustProxy));
+  if (!limit.ok) {
+    req.resume();
+    return fail(429, 'rate_limited', 'Too many payments from here. Please wait a minute and try again.', {
+      'Retry-After': String(limit.retryAfterS),
+    });
   }
-  if (!KEY_RE.test(key)) return errorPage(400, 'Bad request', 'That payment reference is not valid.');
+  if (req.headers.origin !== undefined && !isAllowedOrigin(req.headers.origin, ctx.allowedOrigins)) {
+    req.resume();
+    return fail(403, 'origin_not_allowed', 'This site may not send payments.');
+  }
+  if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
+    req.resume();
+    return fail(415, 'json_required', 'Payments are sent as JSON.');
+  }
+  const raw = await readBody(req);
+  if (raw === null) return fail(413, 'too_large', 'That form was too large to send.');
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    body = null;
+  }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return fail(400, 'invalid_json', 'That payment could not be read.');
+  }
+  const field = (name) => (Object.hasOwn(body, name) ? body[name] : undefined);
+  const amount = field('amount');
+  const amountCents = pillCents(typeof amount === 'number' ? String(amount) : amount);
+  const name = field('name') ?? '';
+  const message = field('message') ?? '';
+  // The Give page always sends a card and a key; without them it is the page's default card and a new gift.
+  const cardNumber = field('payWith') ?? TEST_CARDS.success;
+  const key = field('idempotencyKey') || randomUUID();
+  if (amountCents === null) return fail(400, 'invalid_amount', 'Please choose one of the gift amounts.');
+  if (typeof name !== 'string' || typeof message !== 'string' || name.trim().length > MAX_NAME || message.length > MAX_MESSAGE) {
+    return fail(400, 'invalid_text', 'Your name or message is too long.');
+  }
+  if (typeof key !== 'string' || !KEY_RE.test(key)) return fail(400, 'invalid_key', 'That payment reference is not valid.');
+  const guestName = name.trim();
 
   const prior = ctx.store.findPaymentByKey(giftPage.slug, key);
   if (prior) {
-    if (prior.giftCents !== amountCents || prior.guestName !== name || prior.message !== message) {
-      return errorPage(409, 'Already paid', 'This gift was already paid with other details. Open the Give page again to send a new gift.');
+    if (prior.giftCents !== amountCents || prior.guestName !== guestName || prior.message !== message) {
+      return fail(409, 'key_reused', 'This gift was already paid with other details. Open the Give page again to send a new gift.');
     }
-    return thanksFor(prior);
+    return { status: 200, body: { payment: publicPayment(prior) } };
   }
 
   const q = quote(amountCents, { feeBps: ctx.feeBps });
   const result = charge({ cardNumber });
-  if (!result.ok) {
-    return {
-      status: result.code === 'card_declined' ? 402 : 400,
-      html: give.render({
-        amountCents, name, message, payWith: give.testCard(cardNumber) ?? TEST_CARDS.success,
-        idempotencyKey: key, error: result.message, feeBps: ctx.feeBps,
-      }),
-    };
-  }
+  if (!result.ok) return fail(result.code === 'card_declined' ? 402 : 400, result.code, result.message);
 
   const record = Object.freeze({
     id: `gift_${randomUUID()}`,
@@ -181,7 +145,7 @@ async function postGive(url, req, ctx) {
     totalCents: q.totalCents,
     feeBps: q.feeBps,
     last4: result.last4,
-    guestName: name,
+    guestName,
     message,
     idempotencyKey: key,
     createdAt: new Date().toISOString(),
@@ -192,9 +156,23 @@ async function postGive(url, req, ctx) {
     console.error(`A ${PAYMENT_SUCCEEDED} listener failed:`, err.message);
   }
   if (!ctx.store.findPayment(record.id)) {
-    return errorPage(500, 'Payment not saved', 'Your test payment could not be saved. Please try again.');
+    return fail(500, 'not_saved', 'Your test payment could not be saved. Please try again.');
   }
-  return thanksFor(record);
+  return { status: 201, body: { payment: publicPayment(record) } };
+}
+
+// Routes: path -> { METHOD: handler }. A handler takes (url, req, ctx, ...params)
+// and returns { status, body, headers? }.
+const ROUTES = {
+  '/api/quote': { GET: getQuote },
+  '/api/gifts': { GET: getGifts },
+  '/api/payments': { POST: postPayment },
+};
+
+function route(pathname) {
+  if (Object.hasOwn(ROUTES, pathname)) return { methods: ROUTES[pathname], params: [] };
+  const m = PAYMENT_PATH_RE.exec(pathname);
+  return m ? { methods: { GET: getPayment }, params: [m[1]] } : null;
 }
 
 // Resolves to the body text, or null when it is over MAX_BODY.
@@ -215,59 +193,60 @@ function readBody(req) {
 
 function send(req, res, status, headers, body) {
   res.writeHead(status, { ...HEADERS, ...headers });
-  res.end(req.method === 'HEAD' ? undefined : body);
+  res.end(req.method === 'HEAD' || body === undefined ? undefined : JSON.stringify(body));
 }
 
 async function handle(req, res, ctx) {
   const url = new URL(req.url, 'http://localhost');
-  const route = Object.hasOwn(PAGES, url.pathname) ? PAGES[url.pathname] : null;
-  const file = Object.hasOwn(STATIC, url.pathname) ? STATIC[url.pathname] : null;
-  const api = Object.hasOwn(API, url.pathname) ? API[url.pathname] : null;
+  const cors = corsHeaders(req.headers.origin, ctx.allowedOrigins);
+  const found = route(url.pathname);
+  if (!found) return send(req, res, 404, cors, { error: 'not_found' });
+  const methods = Object.keys(found.methods);
+  const allow = [...methods, ...(methods.includes('GET') ? ['HEAD'] : []), 'OPTIONS'].join(', ');
 
-  if (api) {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      return send(req, res, 405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8' }, 'Method not allowed');
-    }
-    const { status, body } = api(url, ctx);
-    return send(req, res, status, { 'Content-Type': 'application/json; charset=utf-8' }, JSON.stringify(body));
+  // CORS preflight: only for an allowed origin.
+  if (req.method === 'OPTIONS') {
+    if (!cors) return send(req, res, 403, null, { error: 'origin_not_allowed' });
+    return send(req, res, 204, {
+      ...cors,
+      'Access-Control-Allow-Methods': 'GET, POST',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Max-Age': '600',
+    });
   }
-
-  if (file) {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      return send(req, res, 405, { Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8' }, 'Method not allowed');
-    }
-    const body = await readFile(path.join(ROOT, file));
-    return send(req, res, 200, { 'Content-Type': TYPES[path.extname(file)] }, body);
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  if (!Object.hasOwn(found.methods, method)) {
+    req.resume();
+    return send(req, res, 405, { ...cors, Allow: allow }, { error: 'method_not_allowed' });
   }
-
-  let result;
-  if (!route) {
-    result = errorPage(404, 'Page not found', 'We could not find that page.');
-  } else if (req.method === 'GET' || req.method === 'HEAD') {
-    result = await route.get(url, req, ctx);
-  } else if (req.method === 'POST' && route.post) {
-    result = await route.post(url, req, ctx);
-  } else {
-    const allow = route.post ? 'GET, HEAD, POST' : 'GET, HEAD';
-    result = { ...errorPage(405, 'Method not allowed', 'That action is not available on this page.'), headers: { Allow: allow } };
-  }
-  if (typeof result === 'string') result = { status: 200, html: result };
-  send(req, res, result.status, { 'Content-Type': 'text/html; charset=utf-8', ...result.headers }, result.html);
+  const result = await found.methods[method](url, req, ctx, ...found.params);
+  send(req, res, result.status, { ...cors, ...result.headers }, result.body);
 }
 
-// Options are for tests: a temp store file, a fee config file and a bus to spy on.
+// Options are for tests: a temp store file, a fee config file, a bus to spy
+// on, the allowed origins, whether X-Forwarded-For is trusted and a clock.
 export function createServer({
   storeFile = process.env.GIFTGROVE_STORE || DEFAULT_STORE_FILE,
   feeConfigFile,
   bus = createBus(),
+  allowedOrigins = parseOrigins(process.env.ALLOWED_ORIGIN),
+  trustProxy = process.env.TRUST_PROXY === '1',
+  now = Date.now,
 } = {}) {
-  const ctx = { store: createStore(storeFile), bus, feeBps: loadFeeBps(feeConfigFile) };
+  const ctx = {
+    store: createStore(storeFile),
+    bus,
+    feeBps: loadFeeBps(feeConfigFile),
+    allowedOrigins,
+    trustProxy,
+    limiter: createLimiter({ now }),
+  };
   // Saving comes first, before any other payment.succeeded listener.
   registerSavePayment(bus, ctx.store);
   return http.createServer((req, res) => {
     handle(req, res, ctx).catch((err) => {
       console.error('Request failed:', err.message);
-      if (!res.headersSent) send(req, res, 500, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Something went wrong.');
+      if (!res.headersSent) send(req, res, 500, null, { error: 'server_error' });
       else res.end();
     });
   });
@@ -275,5 +254,5 @@ export function createServer({
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT) || 3000;
-  createServer().listen(port, () => console.log(`Gift grove demo on http://localhost:${port}`));
+  createServer().listen(port, () => console.log(`Gift grove API on port ${port}`));
 }

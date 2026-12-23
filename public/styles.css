@@ -2,28 +2,28 @@
 
 @font-face {
   font-family: "Fraunces";
-  src: url("/fonts/fraunces-600.woff2") format("woff2");
+  src: url("fonts/fraunces-600.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Plus Jakarta Sans";
-  src: url("/fonts/plus-jakarta-sans-400.woff2") format("woff2");
+  src: url("fonts/plus-jakarta-sans-400.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Plus Jakarta Sans";
-  src: url("/fonts/plus-jakarta-sans-600.woff2") format("woff2");
+  src: url("fonts/plus-jakarta-sans-600.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Plus Jakarta Sans";
-  src: url("/fonts/plus-jakarta-sans-700.woff2") format("woff2");
+  src: url("fonts/plus-jakarta-sans-700.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
   font-display: swap;
@@ -561,3 +561,9 @@ th .hint,
   color: var(--ink);
   font-weight: 600;
 }
+
+/* Static site: demo data until live gifts load from the Gift grove API */
+
+.demo-data { justify-self: start; background: var(--sage); }
+div[data-region] { display: contents; }
+.btn:disabled { opacity: 0.6; cursor: not-allowed; }

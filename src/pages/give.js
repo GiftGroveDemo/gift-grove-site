@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto';
-import { page, esc } from '../layout.js';
-import { PILLS_CENTS, DEFAULT_FEE_BPS, quote, formatUSD, formatWhole } from '../fees.js';
+import { page, esc, site } from '../layout.js';
+import { PILLS_CENTS, DEFAULT_FEE_BPS, formatWhole } from '../fees.js';
 import { summaryHTML } from '../summary.js';
 import { giftPage } from '../data.js';
 import { TEST_CARDS } from '../mockPayments.js';
+import { UNAVAILABLE } from '../regions.js';
 
 export const DEFAULT_CENTS = 5000;
 export const MAX_NAME = 60;
@@ -22,11 +22,14 @@ export function testCard(value) {
   return Object.values(TEST_CARDS).includes(value) ? value : null;
 }
 
+// The static Give page. Pay starts disabled with the "unavailable" notice;
+// public/app.js enables it once the Gift grove API answers, fills in the
+// payment reference and sends the payment to the API.
 export function render({
   amountCents = DEFAULT_CENTS, name = '', message = '', payWith = TEST_CARDS.success,
-  idempotencyKey = randomUUID(), error = '', feeBps = DEFAULT_FEE_BPS,
+  feeBps = DEFAULT_FEE_BPS, apiBase = '',
 } = {}) {
-  const path = `/g/${giftPage.slug}`;
+  const path = site(`/g/${giftPage.slug}/`);
   const pills = PILLS_CENTS.map((c) => {
     const id = `amount-${c / 100}`;
     return `<input class="pill-input" type="radio" name="amount" id="${id}" value="${c / 100}"${c === amountCents ? ' checked' : ''}>
@@ -42,7 +45,7 @@ export function render({
   <h1>Give to ${esc(giftPage.child)}</h1>
   <p class="lede">Your whole gift goes to ${esc(giftPage.child)}'s family. Card processing and our fee are added on top.</p>
 </header>
-<form class="split" method="get" action="${path}/give" data-give-form>
+<form class="split" method="get" action="${path}give/" data-give-form>
   <div class="stack">
     <section class="card" aria-labelledby="amount-title">
       <h2 id="amount-title">Choose an amount</h2>
@@ -85,34 +88,27 @@ export function render({
     <div data-summary data-child="${esc(giftPage.child)}" data-fee-bps="${feeBps}" aria-live="polite">
 ${summaryHTML(amountCents, giftPage.child, feeBps)}
     </div>
-    ${error ? `<p class="alert" role="alert">${esc(error)}</p>` : ''}
-    <input type="hidden" name="idempotency_key" value="${esc(idempotencyKey)}" aria-label="Payment reference">
-    <button class="btn btn-accent btn-block" type="submit" formmethod="post" formaction="${path}/give">Pay (test mode)</button>
+    <p class="alert" data-pay-status role="status">${UNAVAILABLE}</p>
+    <p class="alert" data-pay-error role="alert" hidden></p>
+    <input type="hidden" name="idempotency_key" value="" aria-label="Payment reference">
+    <button class="btn btn-accent btn-block" type="submit" data-pay disabled>Pay (test mode)</button>
     <p class="hint">Test mode: no real money moves. Your gift and message are saved for this demo page; your card number never is.</p>
   </aside>
 </form>`;
-  return page({ title: `Give to ${giftPage.child}`, body });
+  return page({ title: `Give to ${giftPage.child}`, body, apiBase });
 }
 
-// From a stored payment (with its card's last 4), or from an amount and name alone.
-export function renderThanks({ amountCents, name = '', feeBps = DEFAULT_FEE_BPS, last4 = null }) {
-  const q = quote(amountCents, { feeBps });
-  const path = `/g/${giftPage.slug}`;
-  const heading = name ? `Thank you, ${esc(name)}!` : 'Thank you!';
-  const paidWith = last4
-    ? `Test mode: paid with the test card ending ${esc(last4)}. No real card was charged.`
-    : 'Test mode: no card was charged and nothing was stored.';
+// The static thank-you page. public/app.js loads the payment named in
+// ?payment= from the Gift grove API and swaps in thanksHTML(); without it,
+// this notice stays.
+export function renderThanksShell({ apiBase = '' } = {}) {
   const body = `
+<div data-thanks>
 <section class="card thanks" aria-labelledby="thanks-title">
-  <svg class="thanks-mark" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true" focusable="false"><circle cx="32" cy="32" r="32" fill="#e3ebdf"/><path d="M32 50V30" stroke="#1f3d2b" stroke-width="4" stroke-linecap="round"/><path d="M32 32c-2-9-9-13-18-12 1 9 8 14 18 12z" fill="#3c6b4f"/><path d="M32 27c1-8 7-13 16-13 0 9-6 14-16 13z" fill="#1f3d2b"/></svg>
-  <h1 id="thanks-title">${heading}</h1>
-  <p class="lede">Your ${formatUSD(q.giftCents)} gift is on its way to ${esc(giftPage.child)}. You paid ${formatUSD(q.totalCents)}.</p>
-  ${summaryHTML(amountCents, giftPage.child, feeBps)}
-  <p class="hint">${paidWith}</p>
-  <p class="actions">
-    <a class="btn btn-primary" href="${path}">Back to ${esc(giftPage.title)}</a>
-    <a class="btn btn-ghost" href="/start">Start your own gift page</a>
-  </p>
-</section>`;
-  return page({ title: 'Thank you', body });
+  <h1 id="thanks-title">Gift not loaded</h1>
+  <p class="lede">We could not load this gift. ${UNAVAILABLE}</p>
+  <p class="actions"><a class="btn btn-primary" href="${site(`/g/${giftPage.slug}/`)}">Back to ${esc(giftPage.title)}</a></p>
+</section>
+</div>`;
+  return page({ title: 'Thank you', body, apiBase });
 }

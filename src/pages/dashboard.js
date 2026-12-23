@@ -1,29 +1,26 @@
-import { page, esc, formatDate } from '../layout.js';
+import { page, esc, site, formatDate } from '../layout.js';
 import { formatUSD } from '../fees.js';
-import { giftPage, gifts, summary, holdings } from '../data.js';
+import { giftPage, gifts, holdings } from '../data.js';
+import { dashboardStatsHTML, giftRowsHTML, DEMO_LABEL, DEMO_LABEL_FIXED } from '../regions.js';
 
-export function render({ gifts: list = gifts } = {}) {
-  const s = summary(list);
+// The holdings stay demo data (the seed TBIL units at a real, dated close)
+// even when the gifts are live, so they keep their own label.
+export function render({ gifts: list = gifts, apiBase = '' } = {}) {
   const h = holdings();
   const closeDate = formatDate(h.date, { short: true });
-  const giftRows = list
-    .map(
-      (g) => `<tr><th scope="row">${esc(g.name)}</th><td class="num">${formatUSD(g.amountCents)}</td><td class="wrap-text">${esc(g.message)}</td></tr>`,
-    )
-    .join('\n        ');
   const body = `
 <header class="page-head">
   <p class="eyebrow">My gift page</p>
   <h1>${esc(giftPage.title)}</h1>
-  <p class="lede"><a class="text-link" href="/g/${giftPage.slug}">View the public page</a></p>
+  <p class="lede"><a class="text-link" href="${site(`/g/${giftPage.slug}/`)}">View the public page</a></p>
+  ${DEMO_LABEL}
 </header>
-<section class="stats" aria-label="Totals">
-  <div class="card stat"><p class="stat-label">Given so far</p><p class="stat-value">${formatUSD(s.givenCents)}</p><p class="hint">${s.count} gifts</p></div>
-  <div class="card stat"><p class="stat-label">Value at ${closeDate} close</p><p class="stat-value">${formatUSD(h.totalCents)}</p><p class="hint">Latest close we have</p></div>
-  <div class="card stat"><p class="stat-label">Payout</p><p class="stat-value">${formatDate(giftPage.payoutDate, { short: true })}</p><p class="hint">To your bank (test)</p></div>
+<section class="stats" aria-label="Totals" data-region="dashboard-stats">
+  ${dashboardStatsHTML(list)}
 </section>
 <section class="card" aria-labelledby="holdings-title">
   <h2 id="holdings-title">Where ${esc(giftPage.child)}'s gifts are</h2>
+  ${DEMO_LABEL_FIXED}
   <div class="table-wrap">
     <table>
       <thead><tr><th scope="col">Holding</th><th scope="col" class="num">Shares</th><th scope="col" class="num">Price</th><th scope="col" class="num">Value</th></tr></thead>
@@ -40,11 +37,11 @@ export function render({ gifts: list = gifts } = {}) {
   <div class="table-wrap">
     <table>
       <thead><tr><th scope="col">From</th><th scope="col" class="num">Gift</th><th scope="col">Message</th></tr></thead>
-      <tbody>
-        ${giftRows}
+      <tbody data-region="gift-rows">
+        ${giftRowsHTML(list)}
       </tbody>
     </table>
   </div>
 </section>`;
-  return page({ title: 'My gift page', active: 'dashboard', body });
+  return page({ title: 'My gift page', active: 'dashboard', body, apiBase });
 }

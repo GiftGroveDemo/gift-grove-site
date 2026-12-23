@@ -2,10 +2,12 @@
   "name": "gift-grove-site",
   "version": "0.1.0",
   "private": true,
-  "description": "Gift grove demo app: gift pages for a child's milestone, on mock data.",
+  "description": "Gift grove demo: a static site for GitHub Pages and a small Gift grove API.",
   "type": "module",
   "scripts": {
     "start": "node server.js",
+    "build": "node build.js",
+    "preview": "node preview.js",
     "test": "node --test test/*.test.js"
   },
   "engines": {

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; img-src &#39;self&#39; data:; connect-src &#39;none&#39;; object-src &#39;none&#39;; base-uri &#39;none&#39;; form-action &#39;self&#39;">
+<meta name="giftgrove-api" content="">
+<title>Start a gift page · Gift grove</title>
+<link rel="stylesheet" href="/gift-grove-site/styles.css">
+<script type="module" src="/gift-grove-site/app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<p class="demo-note" role="note">Demo site: no real gifts or payments</p>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/gift-grove-site/"><svg class="logo-mark" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" focusable="false">
+  <circle cx="16" cy="16" r="16" fill="#e3ebdf"/>
+  <path d="M16 26V15" stroke="#1f3d2b" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  <path d="M16 16c-1-4.6-4.4-7-9-6.6.3 4.6 3.9 7.4 9 6.6z" fill="#3c6b4f"/>
+  <path d="M16 13.5c.6-4.4 3.8-7 8.6-7 .1 4.8-3.3 7.6-8.6 7z" fill="#1f3d2b"/>
+  <path d="M10 26h12" stroke="#e6893b" stroke-width="2.4" stroke-linecap="round"/>
+</svg><span class="wordmark">Gift grove</span></a>
+    <nav aria-label="Main"><ul class="nav-list"><li><a href="/gift-grove-site/">Home</a></li><li><a href="/gift-grove-site/start/" aria-current="page">Start a gift page</a></li><li><a href="/gift-grove-site/g/maya-turns-8/">Example page</a></li><li><a href="/gift-grove-site/dashboard/maya-turns-8/">My gift page</a></li><li><a href="/gift-grove-site/team/fees/">Fee revenue</a></li></ul></nav>
+  </div>
+</header>
+<main id="main" class="wrap">
+
+<header class="page-head">
+  <p class="eyebrow">New gift page</p>
+  <h1>Start a gift page</h1>
+  <p class="lede">Tell guests who the gifts are for. You can change everything later.</p>
+</header>
+<form class="split" method="get" action="/gift-grove-site/g/maya-turns-8/">
+  <section class="card form-card" aria-labelledby="details-title">
+    <h2 id="details-title">The gift page</h2>
+    <div class="field">
+      <label for="who">Who is it for?</label>
+      <input id="who" name="who" type="text" maxlength="60" placeholder="Maya" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="occasion">Occasion</label>
+      <select id="occasion" name="occasion">
+        <option>Birthday</option>
+        <option>First day of school</option>
+        <option>Graduation</option>
+        <option>New baby</option>
+        <option>Something else</option>
+      </select>
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="date">Date</label>
+        <input id="date" name="date" type="date" value="2026-11-22">
+      </div>
+      <div class="field">
+        <label for="goal">Goal (USD)</label>
+        <input id="goal" name="goal" type="number" min="25" step="25" inputmode="numeric" value="1000">
+      </div>
+    </div>
+    <div class="field">
+      <label for="note">Note for guests</label>
+      <textarea id="note" name="note" rows="4" maxlength="500" placeholder="What the gifts are for, in your own words"></textarea>
+    </div>
+    <div class="field">
+      <label for="photo">Photo</label>
+      <input id="photo" name="photo" type="file" accept="image/*">
+      <p class="hint">Demo only: the photo is not uploaded.</p>
+    </div>
+  </section>
+  <aside class="stack">
+    <section class="card panel-sage" aria-labelledby="money-title">
+      <h2 id="money-title">Where the money goes</h2>
+      <ul class="ticks">
+        <li>Guests pay by card. Card processing and a 5% Gift grove fee are added on top, so your family gets every gift in full.</li>
+        <li>Gifts are invested in a short-term Treasury fund (TBIL) in your family's own portfolio.</li>
+        <li>On payout day the whole amount gifted goes to your bank.</li>
+      </ul>
+    </section>
+    <section class="card" aria-labelledby="payout-title">
+      <h2 id="payout-title">Payout</h2>
+      <div class="field">
+        <label for="payout">Payout date</label>
+        <input id="payout" name="payout" type="date" value="2026-12-25">
+        <p class="hint">For example 25 December 2026.</p>
+      </div>
+      <h3>Bank for payout <span class="badge">Test mode</span></h3>
+      <div data-bank><a class="btn btn-ghost" href="/gift-grove-site/start/?bank=connected">Connect bank (test)</a>
+      <p class="hint">Test mode: no real bank is contacted. In this demo it only marks the bank as connected.</p></div>
+    </section>
+    <div class="card">
+      <button class="btn btn-accent btn-block" type="submit">Create gift page</button>
+      <p class="hint">Demo: opens the example page for Maya.</p>
+    </div>
+  </aside>
+</form>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p>© 2026 Gift grove · a FinTekkers demo</p>
+    <p>Payments shown in test mode. No real money moves.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; img-src &#39;self&#39; data:; connect-src &#39;none&#39;; object-src &#39;none&#39;; base-uri &#39;none&#39;; form-action &#39;self&#39;">
+<meta name="giftgrove-api" content="">
+<title>Give to Maya · Gift grove</title>
+<link rel="stylesheet" href="/gift-grove-site/styles.css">
+<script type="module" src="/gift-grove-site/app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<p class="demo-note" role="note">Demo site: no real gifts or payments</p>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/gift-grove-site/"><svg class="logo-mark" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" focusable="false">
+  <circle cx="16" cy="16" r="16" fill="#e3ebdf"/>
+  <path d="M16 26V15" stroke="#1f3d2b" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  <path d="M16 16c-1-4.6-4.4-7-9-6.6.3 4.6 3.9 7.4 9 6.6z" fill="#3c6b4f"/>
+  <path d="M16 13.5c.6-4.4 3.8-7 8.6-7 .1 4.8-3.3 7.6-8.6 7z" fill="#1f3d2b"/>
+  <path d="M10 26h12" stroke="#e6893b" stroke-width="2.4" stroke-linecap="round"/>
+</svg><span class="wordmark">Gift grove</span></a>
+    <nav aria-label="Main"><ul class="nav-list"><li><a href="/gift-grove-site/">Home</a></li><li><a href="/gift-grove-site/start/">Start a gift page</a></li><li><a href="/gift-grove-site/g/maya-turns-8/">Example page</a></li><li><a href="/gift-grove-site/dashboard/maya-turns-8/">My gift page</a></li><li><a href="/gift-grove-site/team/fees/">Fee revenue</a></li></ul></nav>
+  </div>
+</header>
+<main id="main" class="wrap">
+
+<header class="page-head">
+  <p class="eyebrow"><a class="text-link" href="/gift-grove-site/g/maya-turns-8/">Maya turns 8</a></p>
+  <h1>Give to Maya</h1>
+  <p class="lede">Your whole gift goes to Maya's family. Card processing and our fee are added on top.</p>
+</header>
+<form class="split" method="get" action="/gift-grove-site/g/maya-turns-8/give/" data-give-form>
+  <div class="stack">
+    <section class="card" aria-labelledby="amount-title">
+      <h2 id="amount-title">Choose an amount</h2>
+      <fieldset class="pills">
+        <legend class="visually-hidden">Gift amount</legend>
+        <input class="pill-input" type="radio" name="amount" id="amount-25" value="25">
+        <label class="pill" for="amount-25">$25</label>
+        <input class="pill-input" type="radio" name="amount" id="amount-50" value="50" checked>
+        <label class="pill" for="amount-50">$50</label>
+        <input class="pill-input" type="radio" name="amount" id="amount-100" value="100">
+        <label class="pill" for="amount-100">$100</label>
+        <input class="pill-input" type="radio" name="amount" id="amount-250" value="250">
+        <label class="pill" for="amount-250">$250</label>
+      </fieldset>
+      <button class="btn btn-ghost" type="submit" formmethod="get" formnovalidate data-update-total>Update total</button>
+    </section>
+    <section class="card" aria-labelledby="note-title">
+      <h2 id="note-title">Your note</h2>
+      <div class="field">
+        <label for="name">Your name</label>
+        <input id="name" name="name" type="text" maxlength="60" autocomplete="name" required value="">
+      </div>
+      <div class="field">
+        <label for="message">Message for Maya</label>
+        <textarea id="message" name="message" rows="3" maxlength="280"></textarea>
+      </div>
+    </section>
+    <section class="card" aria-labelledby="pay-title">
+      <h2 id="pay-title">Payment</h2>
+      <div class="card-box" role="group" aria-label="Test card">
+        <p class="card-box-head"><span>Stripe</span> <span class="badge">Test mode</span></p>
+        <dl class="card-box-fields">
+          <div class="card-number"><dt>Card number</dt><dd data-card-shown>4242 4242 4242 4242</dd></div>
+          <div><dt>Expiry</dt><dd>12/34</dd></div>
+          <div><dt>CVC</dt><dd>123</dd></div>
+        </dl>
+        <p class="hint">This demo only takes Stripe's two test cards. You can't enter a card number.</p>
+      </div>
+      <div class="field card-choice">
+        <label for="pay-with">Test card to pay with</label>
+        <select id="pay-with" name="pay_with"><option value="4242 4242 4242 4242" selected>Use success test card (4242 4242 4242 4242)</option><option value="4000 0000 0000 0002">Use decline test card (4000 0000 0000 0002)</option></select>
+      </div>
+    </section>
+  </div>
+  <aside class="card side-card summary" aria-labelledby="summary-title">
+    <h2 id="summary-title">Summary</h2>
+    <div data-summary data-child="Maya" data-fee-bps="500" aria-live="polite">
+<dl class="summary-list">
+  <div><dt>Your gift</dt><dd>$50.00</dd></div>
+  <div><dt>Card processing (2.9% + 30¢)</dt><dd>$1.75</dd></div>
+  <div><dt>Gift grove fee (5%)</dt><dd>$2.50</dd></div>
+  <div class="summary-total"><dt>You pay</dt><dd>$54.25</dd></div>
+</dl>
+<p class="family-gets">Maya's family gets $50.00, the full gift.</p>
+    </div>
+    <p class="alert" data-pay-status role="status">Payments are unavailable right now.</p>
+    <p class="alert" data-pay-error role="alert" hidden></p>
+    <input type="hidden" name="idempotency_key" value="" aria-label="Payment reference">
+    <button class="btn btn-accent btn-block" type="submit" data-pay disabled>Pay (test mode)</button>
+    <p class="hint">Test mode: no real money moves. Your gift and message are saved for this demo page; your card number never is.</p>
+  </aside>
+</form>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p>© 2026 Gift grove · a FinTekkers demo</p>
+    <p>Payments shown in test mode. No real money moves.</p>
+  </div>
+</footer>
+</body>
+</html>

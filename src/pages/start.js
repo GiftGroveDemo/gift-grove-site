@@ -1,19 +1,17 @@
-import { page, esc, formatDate } from '../layout.js';
+import { page, esc, site, formatDate } from '../layout.js';
 import { giftPage } from '../data.js';
 import { formatRate, DEFAULT_FEE_BPS } from '../fees.js';
+import { bankHTML } from '../regions.js';
 
-export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS } = {}) {
-  const bank = bankConnected
-    ? `<p class="status status-ok" role="status">Bank connected (test). Payouts go to Test Bank ••••6789.</p>`
-    : `<a class="btn btn-ghost" href="/start?bank=connected">Connect bank (test)</a>
-      <p class="hint">Test mode: no real bank is contacted. In this demo it only marks the bank as connected.</p>`;
+// Static page: public/app.js swaps in the connected bank for ?bank=connected.
+export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBase = '' } = {}) {
   const body = `
 <header class="page-head">
   <p class="eyebrow">New gift page</p>
   <h1>Start a gift page</h1>
   <p class="lede">Tell guests who the gifts are for. You can change everything later.</p>
 </header>
-<form class="split" method="get" action="/g/${giftPage.slug}">
+<form class="split" method="get" action="${site(`/g/${giftPage.slug}/`)}">
   <section class="card form-card" aria-labelledby="details-title">
     <h2 id="details-title">The gift page</h2>
     <div class="field">
@@ -67,7 +65,7 @@ export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS } = {})
         <p class="hint">For example ${formatDate(giftPage.payoutDate)}.</p>
       </div>
       <h3>Bank for payout <span class="badge">Test mode</span></h3>
-      ${bank}
+      <div data-bank>${bankHTML(bankConnected)}</div>
     </section>
     <div class="card">
       <button class="btn btn-accent btn-block" type="submit">Create gift page</button>
@@ -75,5 +73,5 @@ export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS } = {})
     </div>
   </aside>
 </form>`;
-  return page({ title: 'Start a gift page', active: 'start', body });
+  return page({ title: 'Start a gift page', active: 'start', body, apiBase });
 }

@@ -7,7 +7,7 @@ import {
   startServer, buildSite, startSite, get, text, elements, elementWith, attr, urls, internalLinks, SITE,
 } from './helpers.js';
 import { summary } from '../src/data.js';
-import { loadTbilCloses, TBIL_CLOSES_FILE } from '../src/config.js';
+import { loadTbilCloses, TBIL_CLOSES_FILE, loadApiBase } from '../src/config.js';
 import { sharesFor, formatUnits } from '../src/money.js';
 import { holdingsHTML } from '../src/regions.js';
 
@@ -34,6 +34,13 @@ const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'money.
 const ALLOWED_URLS = ['http://www.w3.org/2000/svg', 'http://localhost', 'http://127.0.0.1', 'https://giftgrovedemo.github.io'];
 // The published site may not point at anyone's own machine (owner ruling).
 const DOCS_ALLOWED_URLS = ['http://www.w3.org/2000/svg', 'https://giftgrovedemo.github.io'];
+
+// A URL found in docs/ is allowed if it starts with one of DOCS_ALLOWED_URLS,
+// or is exactly the hosted API origin from config/api.json (a CSP source may
+// end in ";"). Exact, so a lookalike host never passes as the API.
+function docsUrlAllowed(url, apiOrigin = loadApiBase()) {
+  return DOCS_ALLOWED_URLS.some((a) => url.startsWith(a)) || url.replace(/;$/, '') === apiOrigin;
+}
 
 let api;
 let built;
@@ -82,8 +89,17 @@ test('the committed docs/ has no Stripe, FinTekkers, key-like or localhost strin
     const src = await readFile(file, 'utf8');
     for (const re of FORBIDDEN) assert.doesNotMatch(src, re, `${path.relative(ROOT, file)} matches ${re}`);
     for (const [url] of src.matchAll(/https?:\/\/[^\s"'`)<>]+/g)) {
-      assert.ok(DOCS_ALLOWED_URLS.some((a) => url.startsWith(a)), `${path.relative(ROOT, file)}: outside URL ${url}`);
+      assert.ok(docsUrlAllowed(url), `${path.relative(ROOT, file)}: outside URL ${url}`);
     }
+  }
+});
+
+test('guardrail 2: docs/ may name the config API origin exactly, and no lookalike host', () => {
+  const origin = loadApiBase();
+  assert.ok(docsUrlAllowed(origin));
+  assert.ok(docsUrlAllowed(`${origin};`), 'as a CSP source');
+  for (const bad of [`${origin}0`, `${origin}.evil`, `${origin}:8443`, `${origin}/x`, origin.replace('https:', 'http:'), 'https://example.com']) {
+    assert.equal(docsUrlAllowed(bad), false, bad);
   }
 });
 

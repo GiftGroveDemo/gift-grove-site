@@ -1,6 +1,8 @@
 // Serves a built site under /gift-grove-site/, as GitHub Pages does. With no
 // arguments it builds into a temp folder (never docs/) using
-// GIFTGROVE_API_BASE, and serves it on PORT (default 8080).
+// GIFTGROVE_API_BASE, and serves it on PORT (default 8080). The API base
+// defaults to empty and never comes from config/api.json, so a local preview
+// cannot book gifts on the hosted API by accident.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { mkdtempSync } from 'node:fs';
@@ -33,6 +35,11 @@ export function fileFor(dir, pathname) {
   return file.startsWith(path.resolve(dir) + path.sep) ? file : null;
 }
 
+// Preview never reads config/api.json, so it cannot book gifts on the hosted API by accident.
+export function previewApiBase(env = process.env) {
+  return env.GIFTGROVE_API_BASE ?? '';
+}
+
 export function serveSite(dir) {
   return http.createServer(async (req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
@@ -49,7 +56,7 @@ export function serveSite(dir) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const dir = await build({ outDir: mkdtempSync(path.join(tmpdir(), 'giftgrove-site-')) });
+  const dir = await build({ outDir: mkdtempSync(path.join(tmpdir(), 'giftgrove-site-')), apiBase: previewApiBase() });
   const port = Number(process.env.PORT) || 8080;
   serveSite(dir).listen(port, () => console.log(`Gift grove site (from ${dir}) on port ${port}, under ${BASE}/`));
 }

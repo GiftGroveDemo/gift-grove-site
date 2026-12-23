@@ -3,13 +3,15 @@
 //
 // The output is the same byte for byte on every run: fixed seed data, no
 // timestamps, no random values, files written in sorted order. The one value
-// injected is the public Gift grove API base (GIFTGROVE_API_BASE), which
-// defaults to empty: no API, so the pages show their labelled demo data.
+// injected is the public Gift grove API base. `npm run build` takes it from
+// config/api.json (the hosted API); GIFTGROVE_API_BASE overrides it, and an
+// empty value means no API, so the pages show their labelled demo data.
+// build() itself never reads config/api.json: only the command below does.
 import { mkdirSync, rmSync, writeFileSync, copyFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import { loadFeeBps } from './src/config.js';
+import { loadFeeBps, loadApiBase, API_CONFIG_FILE } from './src/config.js';
 import { giftPage } from './src/data.js';
 import { page, esc, site } from './src/layout.js';
 import * as home from './src/pages/home.js';
@@ -33,6 +35,11 @@ const API_BASE_RE = /^(https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?|http:\/\/(localhost|1
 export function checkApiBase(apiBase) {
   if (apiBase === '' || API_BASE_RE.test(apiBase)) return apiBase;
   throw new Error(`GIFTGROVE_API_BASE must be empty, an https origin, or a local http origin; got "${apiBase}"`);
+}
+
+// npm run build: the env value wins, even when empty. Otherwise config/api.json.
+export function buildApiBase(env = process.env, file = API_CONFIG_FILE) {
+  return env.GIFTGROVE_API_BASE ?? loadApiBase(file);
 }
 
 function notFound(apiBase) {
@@ -87,6 +94,6 @@ export async function build({ outDir = path.join(ROOT, 'docs'), apiBase = proces
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const out = await build();
+  const out = await build({ apiBase: buildApiBase() });
   console.log(`Built the site into ${path.relative(process.cwd(), out) || '.'}`);
 }

@@ -203,6 +203,11 @@ test('M2: each created page gets exactly one portfolio, also on a retry or a res
     assert.equal(taken.status, 409);
     assert.equal((await taken.json()).error, 'slug_taken');
     assert.equal((await postPage(api.base, { idempotencyKey: keyA, goalCents: 60000 })).status, 409);
+    // "Demo Gift" in Nov 2026 would reuse the demo page's portfolio, campaign/demo-gift-2026-11.
+    const demo = await postPage(api.base, { who: 'Demo Gift', date: '2026-11-20', payoutDate: '2026-12-20' });
+    assert.equal(demo.status, 409);
+    assert.equal((await demo.json()).error, 'slug_taken');
+    assert.equal(bookings(store.file).some((b) => b.key === 'page:demo-gift-2026-11:portfolio'), false);
 
     // A gift for each page (created pages cannot take payments yet, so the event is emitted directly).
     const gift = (pageId, guestName, giftCents) => api.bus.emit(PAYMENT_SUCCEEDED, {

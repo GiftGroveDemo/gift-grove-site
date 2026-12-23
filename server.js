@@ -220,7 +220,10 @@ async function postPage(url, req, ctx) {
     }
     return { status: 200, body: { page: publicPage(prior, ctx) } };
   }
-  if (slug === giftPage.slug || ctx.store.findPage(slug)) {
+  // A new page's slug is also its portfolioSlug, so it must not match any page's
+  // slug or portfolio (the demo page's portfolio is campaign/demo-gift-2026-11).
+  const taken = [giftPage, ...ctx.store.listPages()].some((p) => p.slug === slug || p.portfolioSlug === slug);
+  if (taken) {
     return fail(409, 'slug_taken', 'There is already a gift page for that name and month.');
   }
   const page = {

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   startServer, buildSite, startSite, get, text, elements, attr, readTree, SITE, DEMO_NOTE,
 } from './helpers.js';
@@ -228,6 +229,29 @@ test('M3: with the API down, all six pages render with labelled demo gifts, Pay 
   } finally {
     await pages.close();
     site.remove();
+  }
+});
+
+test('guardrail 3: the committed docs/ shows labelled demo data and an unavailable Pay until the API answers', async () => {
+  // Served on port 0 and read as HTML only: nothing here calls the hosted API.
+  const pages = await startSite(fileURLToPath(new URL('../docs/', import.meta.url)));
+  try {
+    const html = {};
+    for (const [key, file] of Object.entries(PAGE_FILES)) {
+      const p = `${SITE}/${file.replace(/index\.html$/, '')}`;
+      const { res, html: body } = await get(pages.base, p);
+      assert.equal(res.status, 200, p);
+      assert.ok(text(body).includes(DEMO_NOTE), `${key}: demo note`);
+      html[key] = body;
+    }
+    for (const key of ['home', 'gift', 'dashboard', 'fees']) {
+      assert.ok(text(html[key]).includes('Demo data'), `${key}: Demo data label`);
+      assert.ok(text(html[key]).includes('$425'), `${key}: seed totals`);
+    }
+    assert.notEqual(apiBase(docOf(html.give)), '', 'docs/ points at the hosted API');
+    assert.deepEqual(payButton(html.give), { disabled: true, status: UNAVAILABLE });
+  } finally {
+    await pages.close();
   }
 });
 

@@ -20,9 +20,15 @@ It comes in two parts:
   booking and read-back. The pages call it at an API base set at build time. It
   keeps every secret; the site holds none.
 
-No API is hosted yet, so the published site has no API base: it shows the seed
-gifts labelled **Demo data**, and Pay says "Payments are unavailable right now."
-The same happens whenever the API cannot be reached.
+The Gift grove API is hosted, and the published pages call it. `npm run build`
+takes its address from `config/api.json` (`apiBase`, a bare https origin and
+the only key in that file); `GIFTGROVE_API_BASE` overrides it, and an empty
+value builds a site with no API. When the address changes, edit that one line,
+run `npm run build` and commit `docs/`.
+
+When the API cannot be reached (or the site has no API base), the pages still
+render: they show the seed gifts labelled **Demo data**, and Pay says
+"Payments are unavailable right now."
 
 ## Run it
 
@@ -46,6 +52,10 @@ GIFTGROVE_API_BASE=http://localhost:3000 npm run preview
 # then open http://localhost:8080/gift-grove-site/
 ```
 
+Plain `npm run preview` has no API base: it never reads `config/api.json`, so
+a local preview never calls the hosted API. Plain `npm run build` does point
+at the hosted API.
+
 `npm run preview` never writes to `docs/`. Never edit `docs/` by hand and never
 build it with a local API base: run plain `npm run build`. The tests check that
 `docs/` is exactly what the build makes and that it has no localhost address.
@@ -60,7 +70,7 @@ build it with a local API base: run plain `npm run build`. The tests check that
 | `GIFTGROVE_BOOKINGS` | API | unset | Set to `0` to turn bookings off even with a key (the kill switch). Checkout is unaffected. |
 | `ALLOWED_ORIGIN` | API | `https://giftgrovedemo.github.io` | Comma-separated origins allowed by CORS. Local origins (`http://localhost:<port>`, `http://127.0.0.1:<port>`) are always allowed. `*` is refused at startup. |
 | `TRUST_PROXY` | API | unset | Set to `1` only behind a proxy you run: the rate limit then counts clients by the last `X-Forwarded-For` entry instead of the socket address. |
-| `GIFTGROVE_API_BASE` | build, preview | empty | The public API origin written into the pages, for example `https://api.example`. Empty means no API. Plain `http` is only accepted for localhost. |
+| `GIFTGROVE_API_BASE` | build, preview | build: `apiBase` from `config/api.json`; preview: empty | The public API origin written into the pages, for example `https://api.example`. Overrides `config/api.json`. Empty means no API. Plain `http` is only accepted for localhost. |
 
 The API base is the only value the build injects. It is public, and the page's
 Content-Security-Policy allows requests to that origin only (none when empty).
@@ -107,6 +117,7 @@ Every answer is JSON, with `X-Robots-Tag: noindex, nofollow`.
 - `src/handlers/fintekkersClient.js`: the one FinTekkers client. The only file that names the host or reads the key.
 - `src/money.js`: exact prices, TBIL units and interest in `BigInt`, from decimal strings. Shared by `src/data.js` and the API.
 - `config/tbil-closes.json`: the real, dated TBIL closes the sweep and payout book at.
+- `config/api.json`: `apiBase`, the hosted API origin that `npm run build` writes into the pages. Read by `loadApiBase()` in `src/config.js`.
 - `src/summary.js`: the Give summary, rendered by the build and by `public/app.js`.
 - `src/data.js`: the mock gift page, its gifts and the TBIL close. The holdings on My gift page and the booked revenue on Fee revenue are only ever FinTekkers' read-back.
 - `src/pages/`: one module per screen.

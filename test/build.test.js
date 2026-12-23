@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,9 @@ import {
   buildSite, readTree, treeDiff, textTree, brokenLinks, references, attr, elements,
   DEMO_NOTE, NOINDEX, text,
 } from './helpers.js';
-import { checkApiBase } from '../build.js';
+import { checkApiBase, buildApiBase } from '../build.js';
+import { previewApiBase } from '../preview.js';
+import { loadApiBase, API_CONFIG_FILE } from '../src/config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = path.join(ROOT, 'docs');
@@ -22,17 +24,118 @@ const HTML_FILES = [
 let fresh;
 let docs;
 before(async () => {
-  fresh = await buildSite('');
+  fresh = await buildSite(buildApiBase({}));
   docs = readTree(DOCS);
 });
 after(() => fresh.remove());
 
 const meta = (html, name) => attr(/<meta\b[^>]*name="giftgrove-api"[^>]*>/.exec(html)?.[0] ?? '', name);
 const cspOf = (html) => attr(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/.exec(html)[0], 'content');
+const connectOf = (html) => /connect-src ([^;]+)/.exec(cspOf(html))[1];
+
+// A copy of what `node build.js` needs (it imports only node: built-ins), so
+// the real CLI runs without ever writing to the repo's docs/.
+function buildCopy() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'giftgrove-cli-'));
+  for (const f of ['build.js', 'package.json', 'src', 'public', 'config']) {
+    cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
+  }
+  return { dir, remove: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+// Runs `node build.js` in dir with GIFTGROVE_API_BASE unset, or set to apiBase.
+function runBuild(dir, apiBase) {
+  const env = { ...process.env };
+  delete env.GIFTGROVE_API_BASE;
+  if (apiBase !== undefined) env.GIFTGROVE_API_BASE = apiBase;
+  return spawnSync(process.execPath, ['build.js'], { cwd: dir, env, encoding: 'utf8' });
+}
+
+// A temp config/api.json holding body.
+function withConfig(body, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'giftgrove-cfg-'));
+  const file = path.join(dir, 'config', 'api.json');
+  try {
+    cpSync(API_CONFIG_FILE, file);
+    writeFileSync(file, body);
+    return fn(file);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 test('M1a: npm run build reproduces the committed docs/ byte for byte', () => {
   assert.ok(Object.keys(docs).length > 20, 'docs/ is built and committed');
   assert.deepEqual(treeDiff(docs, readTree(fresh.dir)), [], 'docs/ is stale: run npm run build');
+});
+
+test('metric 1: plain `node build.js` with GIFTGROVE_API_BASE unset writes exactly the committed docs/', () => {
+  const copy = buildCopy();
+  try {
+    const run = runBuild(copy.dir);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(treeDiff(docs, readTree(path.join(copy.dir, 'docs'))), [], 'docs/ is stale: run npm run build');
+  } finally {
+    copy.remove();
+  }
+});
+
+test('metric 2: `GIFTGROVE_API_BASE= node build.js` builds every page with no API', () => {
+  const copy = buildCopy();
+  try {
+    const run = runBuild(copy.dir, '');
+    assert.equal(run.status, 0, run.stderr);
+    const tree = readTree(path.join(copy.dir, 'docs'));
+    for (const f of HTML_FILES) {
+      const html = tree[f].toString('utf8');
+      assert.equal(meta(html, 'content'), '', `${f}: giftgrove-api meta is empty`);
+      assert.equal(connectOf(html), "'none'", f);
+      assert.ok(!html.includes(loadApiBase().slice('https://'.length)), `${f}: no hosted API address`);
+    }
+  } finally {
+    copy.remove();
+  }
+});
+
+test('metric 3: `node build.js` with a bad config/api.json exits non-zero and names the file', () => {
+  const copy = buildCopy();
+  try {
+    for (const body of ['{ "apiBase": "http://98.88.153.145" }', '{ "apiBase": "https://x/path" }', '{}']) {
+      writeFileSync(path.join(copy.dir, 'config', 'api.json'), body);
+      const run = runBuild(copy.dir);
+      assert.notEqual(run.status, 0, body);
+      assert.match(run.stderr, /config[\\/]api\.json/, body);
+    }
+  } finally {
+    copy.remove();
+  }
+});
+
+test('metric 3: loadApiBase() accepts only a bare https origin, and its error names config/api.json', () => {
+  assert.equal(withConfig('{ "apiBase": "https://api.example:8443" }', loadApiBase), 'https://api.example:8443');
+  const bad = [
+    '{ "apiBase": "http://98.88.153.145" }', '{ "apiBase": "https://x/path" }', '{ "apiBase": "https://x/" }',
+    '{ "apiBase": "" }', '{ "apiBase": 42 }', '{ "apiBase": null }', '{}', '[]', 'null', '{',
+  ];
+  for (const body of bad) {
+    withConfig(body, (file) => assert.throws(() => loadApiBase(file), (err) => {
+      assert.match(err.message, /config[\\/]api\.json/, body);
+      assert.doesNotMatch(err.message, /GIFTGROVE_API_BASE/, body);
+      return true;
+    }, body));
+  }
+});
+
+test('guardrail 1: config/api.json holds apiBase and nothing else', () => {
+  withConfig('{ "apiBase": "https://98.88.153.145", "key": "x" }', (file) => {
+    assert.throws(() => loadApiBase(file), /config[\\/]api\.json/);
+  });
+});
+
+test('owner ruling: preview defaults to no API, even though config/api.json has one', () => {
+  assert.ok(loadApiBase().length > 0, 'config/api.json sets a hosted API');
+  assert.equal(previewApiBase({}), '');
+  assert.equal(previewApiBase({ GIFTGROVE_API_BASE: 'http://localhost:3000' }), 'http://localhost:3000');
 });
 
 test('R1: the comparison reports a changed byte, an extra file and a missing file', () => {
@@ -80,15 +183,16 @@ test('R3: the link check reports a broken link and a root link outside the base'
   ]);
 });
 
-test('ruling a + R13: no file in docs/ has a localhost address, and no API base is set', () => {
+test('ruling a + R13: no file in docs/ has a localhost address, and every page calls only the config API origin', () => {
   for (const [rel, buf] of Object.entries(docs)) {
     const body = buf.toString('latin1');
     assert.doesNotMatch(body, /localhost|127\.0\.0\.1/, rel);
   }
+  const origin = loadApiBase();
   for (const f of HTML_FILES) {
     const html = docs[f].toString('utf8');
-    assert.equal(meta(html, 'content'), '', `${f}: giftgrove-api meta is empty`);
-    assert.match(cspOf(html), /connect-src 'none'/, f);
+    assert.equal(meta(html, 'content'), origin, `${f}: giftgrove-api meta`);
+    assert.equal(connectOf(html), origin, `${f}: connect-src`);
   }
 });
 
@@ -97,19 +201,25 @@ test('R14: the build injects only a public API origin, exactly as given', async 
     assert.throws(() => checkApiBase(bad), /GIFTGROVE_API_BASE/, JSON.stringify(bad));
   }
   await assert.rejects(buildSite('http://example.com'), /GIFTGROVE_API_BASE/);
+  assert.equal(buildApiBase({ GIFTGROVE_API_BASE: 'https://api.example' }), 'https://api.example');
+  assert.equal(buildApiBase({ GIFTGROVE_API_BASE: '' }), '', 'an empty value means no API');
   for (const ok of ['', 'https://api.example', 'https://api.example:8443', 'http://localhost:3000', 'http://127.0.0.1:3000']) {
     assert.equal(checkApiBase(ok), ok);
   }
-  const site = await buildSite('https://api.example');
+  const site = await buildSite(buildApiBase({ GIFTGROVE_API_BASE: 'https://api.example' }));
+  const none = await buildSite(buildApiBase({ GIFTGROVE_API_BASE: '' }));
   try {
     for (const f of HTML_FILES) {
       const html = readTree(site.dir)[f].toString('utf8');
       assert.equal(meta(html, 'content'), 'https://api.example', f);
-      const connect = /connect-src ([^;]+)/.exec(cspOf(html))[1];
-      assert.equal(connect, 'https://api.example', f);
+      assert.equal(connectOf(html), 'https://api.example', f);
+      const empty = readTree(none.dir)[f].toString('utf8');
+      assert.equal(meta(empty, 'content'), '', f);
+      assert.equal(connectOf(empty), "'none'", f);
     }
   } finally {
     site.remove();
+    none.remove();
   }
 });
 

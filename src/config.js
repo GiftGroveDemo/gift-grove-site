@@ -13,6 +13,26 @@ export function loadFeeBps(file = FEE_CONFIG_FILE) {
   return feeBps;
 }
 
+export const API_CONFIG_FILE = fileURLToPath(new URL('../config/api.json', import.meta.url));
+
+const HTTPS_ORIGIN_RE = /^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/;
+
+// The hosted Gift grove API origin, from config/api.json. Only `npm run build`
+// reads it; preview never does. The file holds apiBase and nothing else.
+export function loadApiBase(file = API_CONFIG_FILE) {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw new Error(`${file}: ${err.message}`);
+  }
+  const ok = config !== null && typeof config === 'object' && !Array.isArray(config) &&
+    Object.keys(config).length === 1 && Object.hasOwn(config, 'apiBase') &&
+    typeof config.apiBase === 'string' && HTTPS_ORIGIN_RE.test(config.apiBase);
+  if (!ok) throw new Error(`${file}: apiBase must be a bare https origin (no path, no trailing slash) and the only key`);
+  return config.apiBase;
+}
+
 export const TBIL_CLOSES_FILE = fileURLToPath(new URL('../config/tbil-closes.json', import.meta.url));
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

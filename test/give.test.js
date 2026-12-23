@@ -1,9 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { startServer, get, text, elements, attr } from './helpers.js';
+import { startServer, buildSite, readTree, text, elements, attr } from './helpers.js';
 import { quote, formatUSD, formatWhole, PILLS_CENTS } from '../src/fees.js';
 import { summaryHTML } from '../src/summary.js';
+import { thanksHTML } from '../src/regions.js';
+import { prefill } from '../src/live.js';
+import * as give from '../src/pages/give.js';
 
 // The owner-approved fee table: gift -> [processing, fee, you pay].
 const APPROVED = {
@@ -30,8 +33,17 @@ function assertApproved(html, dollars) {
 }
 
 let srv;
-before(async () => { srv = await startServer(); });
-after(() => srv.close());
+let built;
+let giveHtml;
+before(async () => {
+  srv = await startServer();
+  built = await buildSite('');
+  giveHtml = readTree(built.dir)['g/maya-turns-8/give/index.html'].toString('utf8');
+});
+after(async () => {
+  await srv.close();
+  built.remove();
+});
 
 test('quote() matches the approved fee table', () => {
   assert.deepEqual(PILLS_CENTS, [2500, 5000, 10000, 25000]);
@@ -63,14 +75,16 @@ test('summaryHTML() renders the approved rows for every pill', () => {
 
 test('public/app.js updates the summary with the shared summaryHTML()', async () => {
   const src = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.match(src, /import\s*\{\s*summaryHTML\s*\}\s*from\s*'\/summary\.js'/);
+  assert.match(src, /import\s*\{\s*summaryHTML\s*\}\s*from\s*'\.\/summary\.js'/);
   assert.match(src, /summaryHTML\(/);
 });
 
+// The static Give page is the $50 pill; app.js prefills ?amount from the
+// query and re-renders the summary with the same summaryHTML().
 for (const dollars of Object.keys(APPROVED)) {
-  test(`Give ?amount=${dollars}: pill checked and approved summary rendered`, async () => {
-    const { res, html } = await get(srv.base, `/g/maya-turns-8/give?amount=${dollars}`);
-    assert.equal(res.status, 200);
+  test(`Give ?amount=${dollars}: pill checked and approved summary rendered`, () => {
+    assert.equal(prefill(`?amount=${dollars}`).amount, dollars);
+    const html = give.render({ amountCents: Number(dollars) * 100 });
     const radios = [...html.matchAll(/<input\b[^>]*type="radio"[^>]*>/g)].map((m) => m[0]);
     const checked = radios.filter((r) => /\schecked\b/.test(r)).map((r) => attr(r, 'value'));
     assert.deepEqual(checked, [dollars]);
@@ -80,33 +94,32 @@ for (const dollars of Object.keys(APPROVED)) {
   });
 }
 
-test('Give with a missing or bad amount falls back to the $50 pill', async () => {
-  for (const q of ['', '?amount=7', '?amount=abc']) {
-    const { res, html } = await get(srv.base, `/g/maya-turns-8/give${q}`);
-    assert.equal(res.status, 200);
-    assert.match(html, /value="50" checked/);
-    assertApproved(elements(html, 'aside')[0].inner, '50');
-  }
+test('Give with a missing or bad amount falls back to the $50 pill', () => {
+  assert.match(giveHtml, /value="50" checked/);
+  assertApproved(elements(giveHtml, 'aside')[0].inner, '50');
+  for (const q of ['', '?amount=7', '?amount=abc', '?amount=50.5']) assert.equal(prefill(q).amount, null, q);
 });
 
-test('name and message are escaped where they are echoed', async () => {
+test('name and message are escaped where they are echoed', () => {
   const evil = '<script>alert(1)</script>';
-  const give = await get(srv.base, `/g/maya-turns-8/give?amount=25&name=${encodeURIComponent(evil)}&message=${encodeURIComponent(evil)}`);
-  const thanks = await get(srv.base, `/g/maya-turns-8/thanks?amount=25&name=${encodeURIComponent(evil)}`);
-  for (const { html } of [give, thanks]) {
-    assert.ok(!html.includes(evil));
-    assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  const html = [give.render({ amountCents: 2500, name: evil, message: evil }), thanksHTML({ giftCents: 2500, guestName: evil, feeBps: 500, last4: '4242' })];
+  for (const h of html) {
+    assert.ok(!h.includes(evil));
+    assert.ok(h.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
   }
 });
 
-test('Pay and thank-you reject bad input', async () => {
-  const post = (body) => fetch(`${srv.base}/g/maya-turns-8/give`, { method: 'POST', body: new URLSearchParams(body), redirect: 'manual' });
+test('Pay rejects bad input', async () => {
+  const post = (body) => fetch(`${srv.base}/api/payments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   assert.equal((await post({ amount: '30', name: 'Ana' })).status, 400);
   assert.equal((await post({ amount: '50', name: 'x'.repeat(61) })).status, 400);
   assert.equal((await post({ amount: '50', name: 'Ana', message: 'x'.repeat(281) })).status, 400);
+  assert.equal((await post({ amount: '50', name: 'Ana', message: 5 })).status, 400);
   assert.equal((await post({ amount: '50', name: 'x'.repeat(9000) })).status, 413);
-  assert.equal((await get(srv.base, '/g/maya-turns-8/thanks?amount=30')).res.status, 400);
-  const put = await fetch(`${srv.base}/g/maya-turns-8`, { method: 'PUT' });
+  assert.equal((await post(['amount'])).status, 400);
+  const form = await fetch(`${srv.base}/api/payments`, { method: 'POST', body: new URLSearchParams({ amount: '50' }) });
+  assert.equal(form.status, 415);
+  const put = await fetch(`${srv.base}/api/gifts`, { method: 'PUT' });
   assert.equal(put.status, 405);
-  assert.equal(put.headers.get('allow'), 'GET, HEAD');
+  assert.equal(put.headers.get('allow'), 'GET, HEAD, OPTIONS');
 });

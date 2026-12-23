@@ -5,14 +5,19 @@ import { formatWhole } from './fees.js';
 
 export { esc };
 
-// Header links. Only routes the server registers belong here; the link test
-// checks that every one answers 200.
+// The site is published on GitHub Pages under this path, so every link and
+// asset carries it: site('/start/') is '/gift-grove-site/start/'.
+export const BASE = '/gift-grove-site';
+export const site = (p) => BASE + p;
+
+// Header links. Only pages the build writes belong here; the link test checks
+// that every one resolves to a file in docs/.
 export const NAV = [
-  { key: 'home', href: '/', label: 'Home' },
-  { key: 'start', href: '/start', label: 'Start a gift page' },
-  { key: 'gift', href: '/g/maya-turns-8', label: 'Example page' },
-  { key: 'dashboard', href: '/dashboard/maya-turns-8', label: 'My gift page' },
-  { key: 'fees', href: '/team/fees', label: 'Fee revenue' },
+  { key: 'home', href: site('/'), label: 'Home' },
+  { key: 'start', href: site('/start/'), label: 'Start a gift page' },
+  { key: 'gift', href: site('/g/maya-turns-8/'), label: 'Example page' },
+  { key: 'dashboard', href: site('/dashboard/maya-turns-8/'), label: 'My gift page' },
+  { key: 'fees', href: site('/team/fees/'), label: 'Fee revenue' },
 ];
 
 const MONTHS = [
@@ -42,7 +47,14 @@ export function giftProgress(page, s) {
 <p class="meta">${s.count} gifts · payout ${formatDate(page.payoutDate)}</p>`;
 }
 
-export function page({ title, body, active = '' }) {
+// The page CSP: scripts, styles and images from the site itself, and requests
+// only to the Gift grove API (none at all when no API base is set).
+export function csp(apiBase = '') {
+  return `default-src 'self'; img-src 'self' data:; connect-src ${apiBase || "'none'"}; object-src 'none'; base-uri 'none'; form-action 'self'`;
+}
+
+// apiBase is the public Gift grove API origin, set at build time ('' = no API).
+export function page({ title, body, active = '', apiBase = '' }) {
   const nav = NAV.map(
     (n) => `<li><a href="${n.href}"${n.key === active ? ' aria-current="page"' : ''}>${esc(n.label)}</a></li>`,
   ).join('');
@@ -52,16 +64,18 @@ export function page({ title, body, active = '' }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="${esc(csp(apiBase))}">
+<meta name="giftgrove-api" content="${esc(apiBase)}">
 <title>${esc(title)} · Gift grove</title>
-<link rel="stylesheet" href="/styles.css">
-<script type="module" src="/app.js"></script>
+<link rel="stylesheet" href="${site('/styles.css')}">
+<script type="module" src="${site('/app.js')}"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
 <p class="demo-note" role="note">Demo site: no real gifts or payments</p>
 <header class="site-header">
   <div class="wrap header-inner">
-    <a class="brand" href="/">${LOGO}<span class="wordmark">Gift grove</span></a>
+    <a class="brand" href="${site('/')}">${LOGO}<span class="wordmark">Gift grove</span></a>
     <nav aria-label="Main"><ul class="nav-list">${nav}</ul></nav>
   </div>
 </header>

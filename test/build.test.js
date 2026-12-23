@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,7 @@ import { PAGE_NOT_FOUND } from '../src/regions.js';
 import { checkApiBase, buildApiBase, buildGoogleClientId } from '../build.js';
 import { previewApiBase } from '../preview.js';
 import { loadApiBase, API_CONFIG_FILE } from '../src/config.js';
+import { GIS_FRAME, GIS_SCRIPT } from '../src/shell.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = path.join(ROOT, 'docs');
@@ -25,13 +26,23 @@ const HTML_FILES = [
   'my/index.html', 'start/index.html',
 ];
 
+const GOOGLE_CONFIG = path.join(ROOT, 'config', 'google.json');
+const LIVE_ID = '290113601275-3g2n23dbvn4d7ubqr5c300ffclcvdgb3.apps.googleusercontent.com';
+
 let fresh;
+let off;
 let docs;
+let googleConfig;
 before(async () => {
-  fresh = await buildSite(buildApiBase({}));
+  googleConfig = readFileSync(GOOGLE_CONFIG);
   docs = readTree(DOCS);
+  fresh = await buildSite(buildApiBase({}), buildGoogleClientId({}));
+  off = await buildSite(buildApiBase({}), '');
 });
-after(() => fresh.remove());
+after(() => {
+  fresh?.remove();
+  off?.remove();
+});
 
 const meta = (html, name) => attr(/<meta\b[^>]*name="giftgrove-api"[^>]*>/.exec(html)?.[0] ?? '', name);
 const cspOf = (html) => attr(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/.exec(html)[0], 'content');
@@ -86,7 +97,7 @@ test('metric 1: plain `node build.js` with GIFTGROVE_API_BASE unset writes exact
   }
 });
 
-test('metric 2: `GIFTGROVE_API_BASE= node build.js` builds every page with no API', () => {
+test('metric 2: `GIFTGROVE_API_BASE= node build.js` builds every page with no Gift grove API', () => {
   const copy = buildCopy();
   try {
     const run = runBuild(copy.dir, '');
@@ -95,7 +106,7 @@ test('metric 2: `GIFTGROVE_API_BASE= node build.js` builds every page with no AP
     for (const f of HTML_FILES) {
       const html = tree[f].toString('utf8');
       assert.equal(meta(html, 'content'), '', `${f}: giftgrove-api meta is empty`);
-      assert.equal(connectOf(html), "'none'", f);
+      assert.equal(connectOf(html), GIS_FRAME, f);
       assert.ok(!html.includes(loadApiBase().slice('https://'.length)), `${f}: no hosted API address`);
     }
   } finally {
@@ -171,7 +182,10 @@ test('M1b + R2 + R4: every link, asset, CSS url() and JS import in docs/ resolve
   assert.ok(references('styles.css', files['styles.css']).includes('fonts/fraunces-600.woff2'));
   assert.ok(references('app.js', files['app.js']).includes('./live.js'));
   assert.ok(references('404.html', files['404.html']).length >= 8, '404.html is crawled');
-  assert.deepEqual(brokenLinks(files), []);
+  // The only outside reference is Google's sign-in script, once on every page.
+  const gis = Object.keys(files).filter((f) => f.endsWith('.html')).map((f) => `${f}: outside link ${GIS_SCRIPT}`);
+  assert.deepEqual(brokenLinks(files), gis);
+  assert.deepEqual(brokenLinks(textTree(readTree(off.dir))), [], 'the sign-in-off build has no outside reference');
 });
 
 test('R3: the link check reports a broken link and a root link outside the base', () => {
@@ -198,7 +212,7 @@ test('ruling a + R13: no file in docs/ has a localhost address, and every page c
   for (const f of HTML_FILES) {
     const html = docs[f].toString('utf8');
     assert.equal(meta(html, 'content'), origin, `${f}: giftgrove-api meta`);
-    assert.equal(connectOf(html), origin, `${f}: connect-src`);
+    assert.equal(connectOf(html), `${origin} ${GIS_FRAME}`, `${f}: connect-src`);
   }
 });
 
@@ -229,13 +243,42 @@ test('R14: the build injects only a public API origin, exactly as given', async 
   }
 });
 
-test('sign-in config: no client ID means no Google anywhere in the pages; with one, only the GIS sources are added', async () => {
+test('GGS-21 metric 1: committed docs/ has live sign-in on every page', () => {
+  const expected = `default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; img-src 'self' data:; connect-src ${loadApiBase()} https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; form-action 'self'`;
   for (const f of HTML_FILES) {
     const html = docs[f].toString('utf8');
-    assert.ok(!html.includes('accounts.google.com'), `${f}: no Google with the client ID unset`);
+    assert.equal(attr(/<meta\b[^>]*name="giftgrove-google-client"[^>]*>/.exec(html)?.[0] ?? '', 'content'), LIVE_ID, f);
+    assert.ok(html.includes('<script src="https://accounts.google.com/gsi/client" async></script>'), `${f}: loads Google's sign-in script`);
+    assert.ok(html.includes('data-gis-button'), `${f}: has the Google button slot`);
+    assert.ok(!text(html).includes('Sign-in is not set up'), `${f}: does not say sign-in is not set up`);
+    assert.equal(cspOf(html), expected, `${f}: CSP`);
+    assert.doesNotMatch(cspOf(html), /unsafe-inline/, f);
+  }
+});
+
+test('GGS-21 metric 2: an empty-ID build in a temp folder has no Google and says sign-in is not set up', () => {
+  assert.ok(path.resolve(off.dir).startsWith(path.resolve(tmpdir()) + path.sep), 'the off build is in a temp folder');
+  const tree = readTree(off.dir);
+  for (const f of HTML_FILES) {
+    const html = tree[f].toString('utf8');
+    assert.ok(!html.includes('accounts.google.com'), `${f}: no Google with an empty client ID`);
     assert.ok(text(html).includes('Sign-in is not set up'), `${f}: says sign-in is not set up`);
   }
-  assert.equal(buildGoogleClientId({}), '', 'config/google.json is empty until the owner adds the ID');
+  assert.deepEqual(readFileSync(GOOGLE_CONFIG), googleConfig, 'config/google.json is unchanged');
+  assert.deepEqual(treeDiff(docs, readTree(DOCS)), [], 'docs/ is unchanged');
+});
+
+test('GGS-21 guardrail 1: config/google.json holds only the public clientId, and no client secret is in config or docs/', () => {
+  const body = readFileSync(GOOGLE_CONFIG, 'utf8');
+  assert.deepEqual(Object.keys(JSON.parse(body)), ['clientId']);
+  assert.ok(!body.includes('GOCSPX-'), 'config/google.json has no client secret');
+  for (const [rel, buf] of Object.entries(docs)) {
+    assert.ok(!buf.toString('latin1').includes('GOCSPX-'), `${rel}: no client secret`);
+  }
+});
+
+test('sign-in config: the env overrides config/google.json, a bad ID is rejected, and an ID adds only the GIS sources', async () => {
+  assert.equal(buildGoogleClientId({}), LIVE_ID, 'config/google.json holds the live client ID');
   assert.equal(buildGoogleClientId({ GIFTGROVE_GOOGLE_CLIENT_ID: '1-abc.apps.googleusercontent.com' }), '1-abc.apps.googleusercontent.com');
   await assert.rejects(buildSite('', 'not-a-client-id'), /GIFTGROVE_GOOGLE_CLIENT_ID/);
   const id = '123-abc.apps.googleusercontent.com';
@@ -330,7 +373,8 @@ test('GGS-17 metric 2: the built site serves the public, Give, thanks and dashbo
 });
 
 // SHA-256 of the demo page's four built files as the base commit (with
-// GGS-18 merged, 3551acc) built them; M1a keeps docs/ equal to the build.
+// GGS-18 merged, 3551acc) built them, checked on the sign-in-off build so
+// only sign-in differs from the committed docs/ (M1a keeps those equal).
 const MAYA_FILES = {
   'g/maya-turns-8/index.html': 'b6192d1979f25ff938e377510cfa8d80fbd337b30ef3adf08ce4ffa1b2d0c7b9',
   'g/maya-turns-8/give/index.html': '7156f822be2281364202a1a1867e4a6b0ea8b33ca974b26173269b99179384e2',
@@ -339,7 +383,7 @@ const MAYA_FILES = {
 };
 
 test("GGS-17 guardrail 1: Maya's four built files are byte for byte what the base commit built", () => {
-  const tree = readTree(fresh.dir);
+  const tree = readTree(off.dir);
   for (const [file, sha] of Object.entries(MAYA_FILES)) {
     assert.equal(createHash('sha256').update(tree[file]).digest('hex'), sha, file);
   }

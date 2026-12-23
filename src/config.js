@@ -12,3 +12,35 @@ export function loadFeeBps(file = FEE_CONFIG_FILE) {
   if (!isFeeBps(feeBps)) throw new Error(`${file}: feeBps must be an integer from 0 to 10000`);
   return feeBps;
 }
+
+export const TBIL_CLOSES_FILE = fileURLToPath(new URL('../config/tbil-closes.json', import.meta.url));
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CLOSE_RE = /^\d{1,6}\.\d{1,4}$/;
+
+export function isIsoDate(s) {
+  if (typeof s !== 'string' || !ISO_DATE_RE.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+// Real, dated TBIL closes from config/tbil-closes.json (tests pass their own):
+// an array of { date, close, settle, source } -> Map(date -> entry). Throws on
+// a bad date, a close that is not a 1-4 decimal string, or a missing source.
+export function closesMap(entries, where = 'TBIL closes') {
+  if (!Array.isArray(entries)) throw new Error(`${where}: closes must be a list`);
+  const map = new Map();
+  for (const e of entries) {
+    const ok = e !== null && typeof e === 'object' && isIsoDate(e.date) && isIsoDate(e.settle) && e.settle >= e.date &&
+      typeof e.close === 'string' && CLOSE_RE.test(e.close) && typeof e.source === 'string' && e.source.trim() !== '';
+    if (!ok) throw new Error(`${where}: each close needs an ISO date and settle, a 1-4 decimal close and a source`);
+    if (map.has(e.date)) throw new Error(`${where}: ${e.date} is listed twice`);
+    map.set(e.date, Object.freeze({ date: e.date, close: e.close, settle: e.settle, source: e.source }));
+  }
+  return map;
+}
+
+export function loadTbilCloses(file = TBIL_CLOSES_FILE) {
+  const config = JSON.parse(readFileSync(file, 'utf8'));
+  return closesMap(config && Object.hasOwn(config, 'closes') ? config.closes : undefined, file);
+}

@@ -12,19 +12,27 @@ import { PAGES_ORIGIN } from '../src/cors.js';
 export const SITE = '/gift-grove-site';
 
 // Starts the Gift grove API on a free port with its own temp store, unless
-// storeFile is given. Returns { base, close, storeFile, bus }.
+// storeFile is given. Returns { base, close, storeFile, bus, drain }.
+// Bookings are off unless a fintekkers client (for test/mockBroker.js) is
+// given: a test never reads FINTEKKERS_API_KEY from the environment. The
+// worker never ticks by itself; tests call drain().
 export async function startServer({
   storeFile, feeConfigFile, bus = createBus(), allowedOrigins = [PAGES_ORIGIN], trustProxy = false, now,
+  fintekkers = null, tbilCloses, today, balancesCacheMs = 0,
 } = {}) {
   const dir = storeFile ? null : mkdtempSync(path.join(tmpdir(), 'giftgrove-'));
   const file = storeFile ?? path.join(dir, 'store.json');
-  const server = createServer({ storeFile: file, feeConfigFile, bus, allowedOrigins, trustProxy, now });
+  const server = createServer({
+    storeFile: file, feeConfigFile, bus, allowedOrigins, trustProxy, now,
+    fintekkers, bookingIntervalMs: 0, tbilCloses, today, balancesCacheMs,
+  });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   return {
     base: `http://127.0.0.1:${port}`,
     storeFile: file,
     bus,
+    drain: () => server.bookings.drain(),
     close: () => new Promise((resolve) => server.close(resolve)).then(() => {
       if (dir) rmSync(dir, { recursive: true, force: true });
     }),

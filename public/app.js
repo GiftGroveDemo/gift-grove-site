@@ -3,9 +3,10 @@
 // functions in live.js and regions.js; this file only touches the DOM.
 // The build copies src/*.js next to this file, so the imports are relative.
 import { summaryHTML } from './summary.js';
-import { bankHTML, thanksHTML } from './regions.js';
+import { bankHTML, thanksHTML, startStatusHTML } from './regions.js';
 import {
   apiBase, loadLive, liveRegions, payState, paymentFields, submitPayment, loadPayment, thanksUrl, prefill,
+  renderBalances, startFields, createPage,
 } from './live.js';
 
 const SITE_ROOT = new URL('./', import.meta.url);
@@ -88,6 +89,30 @@ if (regions.length) {
       if (Object.hasOwn(html, el.dataset.region)) el.innerHTML = html[el.dataset.region];
     }
     for (const label of document.querySelectorAll('[data-demo-label]')) label.remove();
+  });
+}
+
+// My gift page and Fee revenue: the balances read back from FinTekkers.
+const holdings = document.querySelector('[data-balances="holdings"]');
+const bookedRevenue = document.querySelector('[data-balances="booked-revenue"]');
+if (holdings || bookedRevenue) renderBalances({ holdings, 'booked-revenue': bookedRevenue }, base);
+
+// Start: with an API, Create gift page creates the page (and its portfolio)
+// through the API. Without one, the form opens the example page as before.
+const startForm = document.querySelector('[data-start-form]');
+if (startForm && base) {
+  const status = startForm.querySelector('[data-start-status]');
+  const button = startForm.querySelector('button[type="submit"]');
+  startForm.elements.namedItem('idempotency_key').value = crypto.randomUUID();
+  startForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    const result = await createPage(base, startFields(new FormData(startForm)));
+    status.innerHTML = startStatusHTML(result);
+    // Keep the reference after a failure, so a retry cannot create twice; a
+    // created page frees the form for the next one.
+    if (result.ok) startForm.elements.namedItem('idempotency_key').value = crypto.randomUUID();
+    button.disabled = false;
   });
 }
 

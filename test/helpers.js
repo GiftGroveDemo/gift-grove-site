@@ -18,13 +18,13 @@ export const SITE = '/gift-grove-site';
 // worker never ticks by itself; tests call drain().
 export async function startServer({
   storeFile, feeConfigFile, bus = createBus(), allowedOrigins = [PAGES_ORIGIN], trustProxy = false, now,
-  fintekkers = null, tbilCloses, today, balancesCacheMs = 0,
+  fintekkers = null, tbilCloses, today, balancesCacheMs = 0, balancesTimeoutMs,
 } = {}) {
   const dir = storeFile ? null : mkdtempSync(path.join(tmpdir(), 'giftgrove-'));
   const file = storeFile ?? path.join(dir, 'store.json');
   const server = createServer({
     storeFile: file, feeConfigFile, bus, allowedOrigins, trustProxy, now,
-    fintekkers, bookingIntervalMs: 0, tbilCloses, today, balancesCacheMs,
+    fintekkers, bookingIntervalMs: 0, tbilCloses, today, balancesCacheMs, balancesTimeoutMs,
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();

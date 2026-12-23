@@ -51,8 +51,10 @@ export function sharesFor(cashCents, close) {
 }
 
 // units (x 10^4) x price, rounded half-up to the cent, as a Number of cents.
+// A price read from FinTekkers may have more than PRICE_PLACES decimals.
 export function valueCents(units, price) {
-  return Number(roundDiv(BigInt(units) * scaled(price, PRICE_PLACES), pow10(UNIT_PLACES + PRICE_PLACES - 2)));
+  const places = Math.max(PRICE_PLACES, (DECIMAL_RE.exec(String(price))?.[3] ?? '').length);
+  return Number(roundDiv(BigInt(units) * scaled(price, places), pow10(UNIT_PLACES + places - 2)));
 }
 
 // The TBIL interest: units x (sell - buy), rounded half-up to the cent.

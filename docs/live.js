@@ -6,7 +6,7 @@
 // and the pages keep their demo data with Pay unavailable.
 import { PILLS_CENTS, MAX_GIFT_CENTS, isFeeBps } from './fees.js';
 import {
-  regionsHTML, holdingsHTML, bookedRevenueHTML, UNAVAILABLE, PAGES_UNAVAILABLE,
+  regionsHTML, balanceRegionsHTML, UNAVAILABLE, PAGES_UNAVAILABLE,
 } from './regions.js';
 import { giftPage } from './data.js';
 
@@ -133,9 +133,12 @@ export function prefill(search) {
 const isInt = (v) => Number.isSafeInteger(v);
 const isIntOrNull = (v) => v === null || isInt(v);
 const isDecimal = (v) => typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v);
+const isIsoDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const isReadAt = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(v);
 
 function isBalances(b) {
   if (b === null || typeof b !== 'object' || !isInt(b.pending)) return false;
+  if ((b.status !== 'live' && b.status !== 'stale') || !isReadAt(b.readAt)) return false;
   if (b.booked === false) return true;
   const p = b.page;
   const r = b.revenue;
@@ -143,12 +146,13 @@ function isBalances(b) {
     isText(p.portfolio) && isInt(p.giftedCents) && isInt(p.cashCents) && isDecimal(p.tbilUnits) &&
     isIntOrNull(p.tbilValueCents) && isIntOrNull(p.totalCents) &&
     isText(r.portfolio) && isInt(r.feeCents) && isInt(r.interestCents) && isInt(r.totalCents) &&
-    (b.close === null || (b.close && isText(b.close.date) && isDecimal(b.close.close)));
+    (b.close === null || (b.close && isIsoDate(b.close.date) && isDecimal(b.close.close)));
 }
 
 // GET /api/balances: the page's and revenue's balances as read back from
-// FinTekkers ({ booked: false, pending } before the portfolio exists), or null
-// when there is no API base, the API cannot be reached or it says unavailable.
+// FinTekkers ({ booked: false, pending } before the portfolio exists), with
+// status 'live' or 'stale' and the readAt of the figures, or null when there
+// is no API base, the API cannot be reached or it says unavailable.
 export async function loadBalances(base, page = giftPage.slug, fetchFn = fetch) {
   if (!base) return null;
   try {
@@ -159,12 +163,21 @@ export async function loadBalances(base, page = giftPage.slug, fetchFn = fetch) 
   }
 }
 
-// Fills the holdings and booked-revenue regions (either may be missing) with
-// the read-back balances. regions: { holdings, 'booked-revenue' } elements.
+// Every [data-balances] element on the page by its name.
+export function balanceElements(doc) {
+  const out = {};
+  for (const el of doc.querySelectorAll('[data-balances]')) out[el.getAttribute('data-balances')] = el;
+  return out;
+}
+
+// Fills the balances regions (any may be missing) with the read-back
+// balances. regions: { holdings, 'value-today', 'booked-revenue' } elements.
 export async function renderBalances(regions, base, page = giftPage.slug, fetchFn = fetch) {
   const balances = await loadBalances(base, page, fetchFn);
-  if (regions.holdings) regions.holdings.innerHTML = holdingsHTML(balances);
-  if (regions['booked-revenue']) regions['booked-revenue'].innerHTML = bookedRevenueHTML(balances);
+  const html = balanceRegionsHTML(balances);
+  for (const [name, el] of Object.entries(regions)) {
+    if (el && Object.hasOwn(html, name)) el.innerHTML = html[name];
+  }
   return balances;
 }
 

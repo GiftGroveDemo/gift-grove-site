@@ -10,6 +10,7 @@ import anyPb from 'google-protobuf/google/protobuf/any_pb.js';
 import portfolioSvc from '@fintekkers/ledger-models/node/fintekkers/services/portfolio-service/portfolio_service_grpc_pb.js';
 import securitySvc from '@fintekkers/ledger-models/node/fintekkers/services/security-service/security_service_grpc_pb.js';
 import transactionSvc from '@fintekkers/ledger-models/node/fintekkers/services/transaction-service/transaction_service_grpc_pb.js';
+import priceSvc from '@fintekkers/ledger-models/node/fintekkers/services/price-service/price_service_grpc_pb.js';
 import portfolioPb from '@fintekkers/ledger-models/node/fintekkers/models/portfolio/portfolio_pb.js';
 import transactionPb from '@fintekkers/ledger-models/node/fintekkers/models/transaction/transaction_pb.js';
 import transactionTypePb from '@fintekkers/ledger-models/node/fintekkers/models/transaction/transaction_type_pb.js';
@@ -17,6 +18,8 @@ import identifierPb from '@fintekkers/ledger-models/node/fintekkers/models/secur
 import identifierTypePb from '@fintekkers/ledger-models/node/fintekkers/models/security/identifier/identifier_type_pb.js';
 import pricePb from '@fintekkers/ledger-models/node/fintekkers/models/price/price_pb.js';
 import priceTypePb from '@fintekkers/ledger-models/node/fintekkers/models/price/price_type_pb.js';
+import priceKindPb from '@fintekkers/ledger-models/node/fintekkers/models/price/price_kind_pb.js';
+import priceSourcePb from '@fintekkers/ledger-models/node/fintekkers/models/price/price_source_pb.js';
 import strategyPb from '@fintekkers/ledger-models/node/fintekkers/models/strategy/strategy_pb.js';
 import allocationPb from '@fintekkers/ledger-models/node/fintekkers/models/strategy/strategy_allocation_pb.js';
 import positionStatusPb from '@fintekkers/ledger-models/node/fintekkers/models/position/position_status_pb.js';
@@ -34,6 +37,7 @@ import queryPortfolioReqPb from '@fintekkers/ledger-models/node/fintekkers/reque
 import querySecurityReqPb from '@fintekkers/ledger-models/node/fintekkers/requests/security/query_security_request_pb.js';
 import createTransactionReqPb from '@fintekkers/ledger-models/node/fintekkers/requests/transaction/create_transaction_request_pb.js';
 import queryTransactionReqPb from '@fintekkers/ledger-models/node/fintekkers/requests/transaction/query_transaction_request_pb.js';
+import queryPriceReqPb from '@fintekkers/ledger-models/node/fintekkers/requests/price/query_price_request_pb.js';
 
 export const HOST = 'api.fintekkers.org:443';
 export const TENANT = 'giftgrove';
@@ -47,6 +51,9 @@ const { PositionStatusProto } = positionStatusPb;
 const { ObjectTypeProto } = objectTypePb;
 const { FieldProto } = fieldPb;
 const { PositionFilterOperator } = positionUtilPb;
+const { PriceKindProto } = priceKindPb;
+const { PriceSourceProto } = priceSourcePb;
+const PRICE_PAGE_LIMIT = 1000;
 
 export class LedgerError extends Error {
   constructor(code, message) {
@@ -158,6 +165,21 @@ export function transactionFromProto(tx) {
   };
 }
 
+// The price to show among a security's prices: the latest CLOSE, else the
+// latest other price. Trade reports and placeholders are never a market price.
+// Returns { price, date } (date is the UTC day of the price's as_of) or null.
+export function latestPriceOf(prices) {
+  const secondsOf = (p) => p.getAsOf()?.getTimestamp()?.getSeconds() ?? null;
+  const usable = prices.filter((p) => secondsOf(p) !== null && decimalFromProto(p.getPrice()) !== null &&
+    p.getPriceSource() !== PriceSourceProto.TRADE_REPORT && p.getPriceSource() !== PriceSourceProto.PLACEHOLDER);
+  const latest = (list) => list.reduce((best, p) => (!best || secondsOf(p) > secondsOf(best) ? p : best), null);
+  const found = latest(usable.filter((p) => p.getPriceKind() === PriceKindProto.CLOSE)) ?? latest(usable);
+  if (!found) return null;
+  // '49.810000' -> '49.81': trailing zeros are only the price's scale.
+  const price = decimalFromProto(found.getPrice()).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  return { price, date: new Date(secondsOf(found) * 1000).toISOString().slice(0, 10) };
+}
+
 // ---- The client ----
 
 // apiKey defaults to the tenant secret. Returns null when there is no key, so
@@ -172,6 +194,7 @@ export function createFintekkersClient({ apiKey = process.env.FINTEKKERS_API_KEY
   const portfolios = new portfolioSvc.PortfolioClient(target, credentials);
   const securities = new securitySvc.SecurityClient(target, credentials);
   const transactions = new transactionSvc.TransactionClient(target, credentials);
+  const prices = new priceSvc.PriceClient(target, credentials);
   // Full protos as FinTekkers returned them, so transactions carry them as sent.
   const portfolioCache = new Map();
   const securityCache = new Map();
@@ -284,6 +307,19 @@ export function createFintekkersClient({ apiKey = process.env.FINTEKKERS_API_KEY
       return rows.map(transactionFromProto);
     },
 
+    // The security's latest price in the week to now (a read only), as
+    // latestPriceOf() picks it: { price, date } or null when there is none.
+    async latestPrice(securityUuid) {
+      const filter = equalsFilter(FieldProto.SECURITY_ID, uuidToProto(securityUuid), 'fintekkers.models.util.UUIDProto');
+      const rows = await search(prices, 'Price.Search', () => new queryPriceReqPb.QueryPriceRequestProto()
+        .setObjectType(ObjectTypeProto.OBJECT_TYPE_QUERY_PRICE_REQUEST)
+        .setSearchPriceInput(filter)
+        .setAsOf(nowProto())
+        .setHorizon(queryPriceReqPb.PriceHorizonProto.PRICE_HORIZON_1_WEEK)
+        .setLimit(PRICE_PAGE_LIMIT), (res) => res.getPriceResponseList());
+      return latestPriceOf(rows);
+    },
+
     // tx: { uuid, portfolioUuid, security: { idType, id }, type, quantity,
     // price, tradeDate, settleDate, tradeName, role }. No child transactions:
     // FinTekkers builds the cash leg of a trade.
@@ -326,7 +362,7 @@ export function createFintekkersClient({ apiKey = process.env.FINTEKKERS_API_KEY
     },
 
     close() {
-      for (const c of [portfolios, securities, transactions]) c.close();
+      for (const c of [portfolios, securities, transactions, prices]) c.close();
     },
   };
 }

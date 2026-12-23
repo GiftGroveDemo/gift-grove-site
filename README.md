@@ -88,7 +88,7 @@ Every answer is JSON, with `X-Robots-Tag: noindex, nofollow`.
 | `POST /api/payments` | JSON `{ amount, name, message, payWith, idempotencyKey }`. 201 `{ payment }` for a new gift, 200 for a repeat of the same key, 402 for the decline card, 400/409/413/415 for bad requests, 429 (with `Retry-After`) after 20 a minute from one client. |
 | `GET /api/payments/<id>` | `{ payment }`, or 404. Never the card number or the payment reference. |
 | `POST /api/pages` | JSON `{ who, occasion, date, goalCents, payoutDate, idempotencyKey }`. Creates a gift page and queues its one FinTekkers portfolio, `campaign/<slug>`. 201 `{ page }`, 200 for a repeat of the same key, 400 `invalid_page`/`invalid_key`, 409 `slug_taken`/`key_reused`, 413/415/403/429 as for payments. |
-| `GET /api/balances?page=<slug>` | The page's and revenue's balances as read back from FinTekkers (cached 15 s): `{ booked: true, page, revenue, close, pending }`, `{ booked: false, pending }` before the portfolio exists, 404 for an unknown page, 503 "Booked balances are unavailable right now." when bookings are off or FinTekkers cannot be read. |
+| `GET /api/balances?page=maya-turns-8` | The demo page's (`campaign/demo-gift-2026-11`) and revenue's balances as read back from FinTekkers: `{ booked: true, page, revenue, close, pending, status, readAt }`, or `{ booked: false, pending, status, readAt }` before the portfolio exists. `status` is `live`, or `stale` when the last read failed: the figures are then the last good read, from `readAt`. 404 for any other page, 503 "Booked balances are unavailable right now." when bookings are off or nothing has been read yet. |
 | `OPTIONS /api/*` | CORS preflight: 204 for an allowed origin, 403 otherwise. |
 
 ## Layout
@@ -135,7 +135,14 @@ client). The pages never call FinTekkers and never hold the key.
    never creates securities.
 4. `GET /api/balances` reads the portfolios back and sums their transactions.
    FinTekkers builds the cash leg of each BUY and SELL; each cash movement is
-   counted once.
+   counted once. The TBIL price is FinTekkers' latest in the past week (a CLOSE
+   first; never a trade report or placeholder), else the latest real close in
+   `config/tbil-closes.json`, always with its date. It makes read calls only,
+   for the demo campaign and the revenue portfolio only. Each read has 3 s;
+   its result, good or failed, is kept for 30 s and shared by every request in
+   that time. After a failure the last good figures are sent as `stale`, with
+   their `readAt`; the pages show them with "Last read <date>, <time> UTC", or
+   "unavailable" when nothing has been read since the API started.
 
 **What is booked.** Every transaction is `EXECUTED`, with trade and settlement
 dates, and no child transactions (FinTekkers builds the cash leg of a trade).
@@ -203,6 +210,11 @@ reads `FINTEKKERS_API_KEY`, and none reaches `api.fintekkers.org`. They cover:
 11. The dashboard and Fee revenue show the broker's figures (also right after a
     payment the worker has not booked), and say "Not yet booked" or
     "unavailable" otherwise; an empty store against a full broker books nothing.
+
+`test/holdings.test.js` (GGS-8) checks the dashboard's holdings and Value
+today and Fee revenue's revenue balance against a stub broker: the exact
+figures with "Demo data", the stale and unavailable states, the cache, the
+read-only calls and that the key reaches no answer, header or log.
 
 **Live run (owner, after BS-57).** The one live booking is the owner's:
 

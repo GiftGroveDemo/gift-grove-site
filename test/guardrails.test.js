@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   startServer, buildSite, startSite, get, text, elements, elementWith, attr, urls, internalLinks, SITE,
 } from './helpers.js';
-import { tbil, summary } from '../src/data.js';
+import { summary } from '../src/data.js';
 import { loadTbilCloses, TBIL_CLOSES_FILE } from '../src/config.js';
 import { sharesFor, formatUnits } from '../src/money.js';
 import { holdingsHTML } from '../src/regions.js';
@@ -138,16 +138,14 @@ test('a posted card number is never echoed', async () => {
 });
 
 test('TBIL price is the stored close, shown with its date in the same row', async () => {
-  const closes = loadTbilCloses();
-  assert.equal(tbil.close, '49.81');
-  assert.equal(tbil.date, '2026-11-24');
-  assert.equal(closes.get(tbil.date).close, tbil.close, 'data.js and config/tbil-closes.json agree');
-  assert.equal(tbil.units, '8.5324');
+  // The sweep close, as config/tbil-closes.json stores it; the site itself keeps no price.
+  const tbil = { date: '2026-11-24', close: '49.81', units: '8.5324' };
+  assert.equal(loadTbilCloses().get(tbil.date).close, tbil.close);
   assert.equal(formatUnits(sharesFor(summary().givenCents, tbil.close)), tbil.units);
 
   // The read-back holdings show the close with its date in the TBIL row.
   const html = holdingsHTML({
-    booked: true, pending: 0, close: { date: tbil.date, close: tbil.close },
+    booked: true, pending: 0, status: 'live', readAt: '2026-12-23T14:05:00.000Z', close: { date: tbil.date, close: tbil.close },
     page: { portfolio: 'campaign/demo-gift-2026-11', giftedCents: 42500, cashCents: 0, tbilUnits: '8.5324', tbilValueCents: 42500, totalCents: 42500 },
   });
   const row = elements(html, 'tr').find((r) => text(r.inner).startsWith('TBIL'));
@@ -156,8 +154,9 @@ test('TBIL price is the stored close, shown with its date in the same row', asyn
 
   // The built page has no holdings figures of its own: only FinTekkers' read-back fills them.
   const page = (await get(srv.base, `${SITE}/dashboard/maya-turns-8/`)).html;
-  const holdings = elementWith(page, 'div', 'data-balances', 'holdings');
-  assert.doesNotMatch(holdings, /8\.5324|\$\d/);
+  for (const region of ['holdings', 'value-today']) {
+    assert.doesNotMatch(elementWith(page, 'div', 'data-balances', region), /8\.5324|49\.81|\$\d/, region);
+  }
 });
 
 test('every TBIL close is real and dated: ISO dates and a source, and the test-only fixture stays in test/', async () => {

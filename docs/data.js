@@ -1,7 +1,6 @@
 // Mock data for the demo: one gift page and its three seed gifts. Paid gifts
 // from the store are added with giftList(); every total is derived from it.
 import { quote } from './fees.js';
-import { scaled, valueCents, UNIT_PLACES } from './money.js';
 
 export const giftPage = {
   slug: 'maya-turns-8',
@@ -57,39 +56,12 @@ export function giftList(payments = []) {
   ];
 }
 
-// A real TBIL close, kept with its date (never invented): the same entry as
-// config/tbil-closes.json. Prices and units are decimal strings, not floats,
-// because closes can have three decimals.
-export const tbil = {
-  symbol: 'TBIL',
-  name: 'Short-term Treasury fund',
-  date: '2026-11-24',
-  close: '49.81',
-  units: '8.5324',
-  source: 'Owner-supplied close, GGS-5 review 22 Dec 2026',
-};
-
 export function summary(list = gifts) {
   const givenCents = list.reduce((sum, g) => sum + g.amountCents, 0);
   return {
     givenCents,
     count: list.length,
     pct: Math.round((givenCents / giftPage.goalCents) * 1000) / 10,
-  };
-}
-
-export function holdings() {
-  const tbilCents = valueCents(scaled(tbil.units, UNIT_PLACES), tbil.close);
-  const cashCents = 0;
-  return {
-    symbol: tbil.symbol,
-    name: tbil.name,
-    units: tbil.units,
-    close: tbil.close,
-    date: tbil.date,
-    valueCents: tbilCents,
-    cashCents,
-    totalCents: tbilCents + cashCents,
   };
 }
 

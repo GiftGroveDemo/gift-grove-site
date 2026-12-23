@@ -147,7 +147,7 @@ test('Give: four pills, name, message, card box and summary', () => {
 
 test('My gift page: totals, holdings and gifts table', () => {
   const { html, t } = screen('dashboard');
-  for (const s of ['Maya turns 8', 'Given so far $425.00', 'Value at 24 Nov 2026 close $425.00',
+  for (const s of ['Maya turns 8', 'Given so far $425.00', 'Value today Unavailable',
     'Payout 24 Dec 2026', "Where Maya's gifts are"]) {
     assert.ok(t.includes(s), `My gift page lacks "${s}"`);
   }

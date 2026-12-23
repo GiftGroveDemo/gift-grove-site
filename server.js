@@ -266,7 +266,9 @@ async function readBalances(ctx, page) {
   const revenueFound = await client.findPortfolio(revenueUuid);
   const p = balancesOf(await client.listTransactions(uuid), refs);
   const r = balancesOf(revenueFound ? await client.listTransactions(revenueUuid) : [], refs);
-  const close = latestClose(ctx.closes, ctx.today());
+  // FinTekkers' own TBIL price; the latest stored real close when it has none.
+  const price = await client.latestPrice(tbil.uuid);
+  const close = price ? { date: price.date, close: price.price } : latestClose(ctx.closes, ctx.today());
   const units = scaled(p.tbilUnits, UNIT_PLACES);
   const tbilValueCents = units === 0n ? 0 : close ? valueCents(units, close.close) : null;
   return {
@@ -292,24 +294,52 @@ async function readBalances(ctx, page) {
   };
 }
 
-// The page's and revenue's balances, as read back from FinTekkers: never
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { code: 'TIMEOUT' })), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// The demo page's balances: 'live' (the last read worked), 'stale' (it failed,
+// so the last good read with its readAt) or 'unavailable' (nothing read yet).
+// A result, good or failed, is kept for balancesCacheMs, and requests during
+// a read share it, so FinTekkers sees at most one read per period.
+function balancesView(ctx) {
+  const c = ctx.balances;
+  const current = () => {
+    if (!c.failed) return { status: 'live', ...c.last };
+    return c.last ? { status: 'stale', ...c.last } : { status: 'unavailable' };
+  };
+  if (!c.inFlight && (c.last || c.failed) && ctx.now() < c.until) return Promise.resolve(current());
+  if (!c.inFlight) {
+    c.inFlight = withTimeout(readBalances(ctx, giftPage), ctx.balancesTimeoutMs)
+      .then((body) => {
+        c.last = { body, readAt: new Date(ctx.now()).toISOString() };
+        c.failed = false;
+      }, (err) => {
+        console.error(`Balances read-back failed: ${err.code ?? 'error'}`);
+        c.failed = true;
+      })
+      .finally(() => {
+        c.until = ctx.now() + ctx.balancesCacheMs;
+        c.inFlight = null;
+      });
+  }
+  return c.inFlight.then(current);
+}
+
+// The demo page's and revenue's balances, as read back from FinTekkers: never
 // totals worked out from the store. 503 with a fixed message when bookings are
-// off or FinTekkers cannot be read; the upstream error is never sent.
+// off or nothing could be read yet; the upstream error is never sent.
 async function getBalances(url, req, ctx) {
   const slug = url.searchParams.get('page') ?? giftPage.slug;
-  const page = ctx.pageFor(slug);
-  if (!page) return fail(404, 'not_found', 'We could not find that gift page.');
+  if (slug !== giftPage.slug) return fail(404, 'not_found', 'We could not find that gift page.');
   if (!ctx.ledger) return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
-  const cached = ctx.balancesCache.get(slug);
-  if (cached && ctx.now() < cached.until) return { status: 200, body: cached.body };
-  try {
-    const body = await readBalances(ctx, page);
-    if (ctx.balancesCacheMs > 0) ctx.balancesCache.set(slug, { body, until: ctx.now() + ctx.balancesCacheMs });
-    return { status: 200, body };
-  } catch (err) {
-    console.error(`Balances read-back failed: ${err.code ?? 'error'}`);
-    return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
-  }
+  const view = await balancesView(ctx);
+  if (view.status === 'unavailable') return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
+  return { status: 200, body: { ...view.body, status: view.status, readAt: view.readAt } };
 }
 
 // Routes: path -> { METHOD: handler }. A handler takes (url, req, ctx, ...params)
@@ -381,7 +411,8 @@ async function handle(req, res, ctx) {
 // Bookings: fintekkers is a client (tests pass one for their mock broker) or
 // null for bookings off; left out, the client is made from the tenant secret
 // (none without the key, or with GIFTGROVE_BOOKINGS=0). tbilCloses,
-// today and balancesCacheMs let tests drive the sweep and payout dates.
+// today, balancesCacheMs and balancesTimeoutMs let tests drive the sweep and
+// payout dates and the balances read-back.
 export function createServer({
   storeFile = process.env.GIFTGROVE_STORE || DEFAULT_STORE_FILE,
   feeConfigFile,
@@ -393,7 +424,8 @@ export function createServer({
   bookingIntervalMs = 10000,
   tbilCloses,
   today = () => new Date().toISOString().slice(0, 10),
-  balancesCacheMs = 15000,
+  balancesCacheMs = 30000,
+  balancesTimeoutMs = 3000,
 } = {}) {
   const ownClient = fintekkers === undefined;
   const ledger = ownClient ? (process.env.GIFTGROVE_BOOKINGS === '0' ? null : createFintekkersClient()) : fintekkers;
@@ -412,7 +444,8 @@ export function createServer({
     today,
     now,
     balancesCacheMs,
-    balancesCache: new Map(),
+    balancesTimeoutMs,
+    balances: { last: null, failed: false, until: 0, inFlight: null },
   };
   // Saving comes first, before any other payment.succeeded listener; the
   // booking jobs are queued after it.

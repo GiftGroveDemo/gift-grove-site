@@ -292,7 +292,7 @@ test('M2: Start sends the form through createPage(); created, taken and offline 
     site.remove();
   }
   const fields = startFields([['who', 'Leo'], ['occasion', 'Birthday'], ['date', '2027-03-02'], ['goal', '500'], ['payout', '2027-04-01'], ['idempotency_key', 'k-12345678'], ['note', 'x']]);
-  assert.deepEqual(fields, { who: 'Leo', occasion: 'Birthday', date: '2027-03-02', goalCents: 50000, payoutDate: '2027-04-01', idempotencyKey: 'k-12345678' });
+  assert.deepEqual(fields, { who: 'Leo', occasion: 'Birthday', date: '2027-03-02', goalCents: 50000, payoutDate: '2027-04-01', note: 'x', idempotencyKey: 'k-12345678' });
 
   const answer = (status, body) => async () => ({ ok: status < 300, status, json: async () => body });
   const created = await createPage('https://api.example', fields, answer(201, { page: { slug: 'leo-2027-03', title: 'Leo: Birthday', portfolio: 'campaign/leo-2027-03', booking: 'pending' } }));
@@ -300,7 +300,7 @@ test('M2: Start sends the form through createPage(); created, taken and offline 
   const offline = await createPage('https://api.example', fields, async () => { throw new TypeError('fetch failed'); });
   const texts = [created, taken, offline].map((r) => text(startStatusHTML(r)));
   assert.ok(texts[0].startsWith('Gift page created: Leo: Birthday. Its FinTekkers portfolio campaign/leo-2027-03'), texts[0]);
-  assert.ok(texts[0].includes('cannot take payments yet'));
+  assert.ok(texts[0].endsWith('Opening your gift page…'), 'GGS-17: a created page opens at once and takes gifts');
   assert.equal(texts[1], 'There is already a gift page for that name and month.');
   assert.equal(texts[2], 'Gift pages cannot be created right now.');
   assert.equal(new Set(texts).size, 3);
@@ -440,6 +440,65 @@ test('M3: no payout without a real close for the payout date; once the close is 
     await api2?.close();
     await broker.stop();
     store.remove();
+  }
+});
+
+test("GGS-17 metric 4: a created page's sweep and payout run on its own dates and touch only its portfolio and Gift grove revenue", async () => {
+  // Test fixtures only (not real closes), for the created page's own dates.
+  const LEO_CLOSES = [
+    { date: '2027-03-02', close: '50.00', settle: '2027-03-03', source: 'Test fixture (not a real close)' },
+    { date: '2027-04-01', close: '50.25', settle: '2027-04-02', source: 'Test fixture (not a real close)' },
+  ];
+  const LEO = 'campaign/leo-2027-03';
+  const broker = await startBroker();
+  let day = '2027-03-01';
+  const google = await startGoogle();
+  const api = await startServer({ fintekkers: broker.client(), tbilCloses: LEO_CLOSES, today: () => day, google });
+  try {
+    const { token } = await signInAs(api.base, google);
+    assert.equal((await postPage(api.base, {}, token)).status, 201);
+    const paid = await fetch(`${api.base}/api/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page: 'leo-2027-03', amount: '100', name: 'Ana', message: '', payWith: SUCCESS, idempotencyKey: randomUUID() }),
+    });
+    assert.equal(paid.status, 201);
+    await api.drain();
+    const booked = broker.received.length;
+    const mayaRows = broker.rowsIn(PAGE).length;
+    assert.ok(!broker.received.some((t) => t.type === 'BUY'), 'no sweep the day before its date');
+
+    day = '2027-03-02';
+    await api.drain();
+    const buys = broker.received.filter((t) => t.type === 'BUY');
+    assert.equal(buys.length, 1);
+    assert.deepEqual([buys[0].quantity, buys[0].price, buys[0].tradeDate, buys[0].portfolioUuid], ['2.0000', '50.00', '2027-03-02', portfolioUuid(LEO)]);
+    assert.ok(bookings(api.storeFile).some((b) => b.key === 'page:leo-2027-03:sweep' && b.status === 'done'));
+
+    day = '2027-03-31';
+    await api.drain();
+    assert.ok(!broker.received.some((t) => t.type === 'SELL'), 'no payout before its payout date');
+
+    day = '2027-04-01';
+    await api.drain();
+    const payout = broker.received.filter((t) => t.tradeDate === '2027-04-01');
+    assert.deepEqual(payout.map((t) => [t.type, t.quantity, t.tradeName]), [
+      ['SELL', '2.0000', 'TBIL sale'],
+      ['WITHDRAWAL', '0.50', 'Interest to revenue'],
+      ['DEPOSIT', '0.50', 'TBIL interest'],
+      ['WITHDRAWAL', '100.00', 'Payout'],
+    ]);
+    assert.deepEqual(payout.map((t) => t.portfolioUuid), [LEO, LEO, REVENUE_PORTFOLIO, LEO].map(portfolioUuid));
+    const allowed = new Set([LEO, REVENUE_PORTFOLIO].map(portfolioUuid));
+    assert.ok(broker.received.slice(booked).every((t) => allowed.has(t.portfolioUuid)), 'only its portfolio and revenue');
+    assert.equal(broker.rowsIn(PAGE).length, mayaRows, "nothing booked to Maya's portfolio");
+    assert.ok(broker.calls.every((c) => c.tenant === 'giftgrove'));
+    const jobs = bookings(api.storeFile).filter((b) => b.kind === 'sweep' || /:payout:/.test(b.key));
+    assert.ok(jobs.length > 0 && jobs.every((b) => b.pageSlug === 'leo-2027-03'), 'no sweep or payout for Maya without her closes');
+  } finally {
+    await api.close();
+    await broker.stop();
+    await google.stop();
   }
 });
 

@@ -41,12 +41,13 @@ export function render({ gifts: list = gifts, apiBase = '', googleClientId = '' 
   return page({ title: 'Example dashboard', body, apiBase, googleClientId });
 }
 
-// An organiser's own dashboard, /dashboard/?page=<slug>. public/app.js fills
-// [data-owner-dashboard] from GET /api/pages/:slug/dashboard, which answers
+// An organiser's own dashboard, /dashboard/?p=<slug> (or ?page=<slug>), one
+// shared screen for every created page. src/screens.js fills it from GET
+// /api/pages/:slug/dashboard and the page's GET /api/balances, which answer
 // only the page's owner; anyone else keeps "Log in to see this dashboard".
 export function renderOwner({ apiBase = '', googleClientId = '' } = {}) {
   const body = `
-<div data-owner-dashboard>
+<div data-shell="dashboard">
 ${signInNeededHTML()}
 </div>`;
   return page({ title: 'Gift page dashboard', body, apiBase, googleClientId });

@@ -95,8 +95,8 @@ browser keeps the token in `sessionStorage` (one tab) and sends it only as
 for display. Log out ends the session on the API.
 
 Each gift page belongs to the organiser who started it. Only they can open its
-dashboard (`/dashboard/?page=<slug>`); everyone else gets "Log in to see this
-dashboard". Maya's example dashboard stays open to everyone. Fee revenue is at
+dashboard (`/dashboard/?p=<slug>`, or `?page=<slug>`); everyone else gets "Log in
+to see this dashboard". Maya's example dashboard stays open to everyone. Fee revenue is at
 `/admin/fees/`, which no page links to, and its figures come only from
 `GET /api/admin/fees`, for the emails in `GIFTGROVE_ADMIN_EMAILS`.
 
@@ -109,10 +109,20 @@ dashboard". Maya's example dashboard stays open to everyone. Fee revenue is at
 | `/g/maya-turns-8/` | Public gift page |
 | `/g/maya-turns-8/give/?amount=25\|50\|100\|250` | Give |
 | `/g/maya-turns-8/thanks/?payment=<id>` | Thank-you |
+| `/g/?p=<slug>` | A created page's public page (`&created=1` just after Start: "Your gift page is ready", for its owner) |
+| `/g/give/?p=<slug>` | A created page's Give |
+| `/g/thanks/?p=<slug>&payment=<id>` | A created page's thank-you |
 | `/my/` | My gift pages (the signed-in organiser's pages, and the example) |
-| `/dashboard/?page=<slug>` | A gift page's dashboard, for its owner only |
+| `/dashboard/?p=<slug>` | A created page's dashboard, for its owner only (`?page=<slug>` too) |
 | `/dashboard/maya-turns-8/` | Example dashboard, open to everyone |
 | `/admin/fees/` | Fee revenue, for admins only. Not linked from any page. |
+
+Created pages share one built file per screen, which reads the page from
+`?p=` (GitHub Pages can only serve files that existed at build time), so a
+page made after the build works at once. `src/screens.js` checks the slug,
+loads the page from `GET /api/pages/<slug>` and only then its gifts or
+balances. A missing, bad or unknown slug shows "We couldn't find that gift
+page" and never the demo page.
 
 ## API
 
@@ -121,18 +131,18 @@ Every answer is JSON, with `X-Robots-Tag: noindex, nofollow`.
 | Endpoint | Answer |
 |---|---|
 | `GET /api/quote?gift=<cents>` | The fee breakdown. |
-| `GET /api/gifts` | `{ pageId, feeBps, gifts }`: the seed gifts and the paid ones, each only `{ name, amountCents, message }`. |
-| `POST /api/payments` | JSON `{ amount, name, message, payWith, idempotencyKey }`. 201 `{ payment }` for a new gift, 200 for a repeat of the same key, 402 for the decline card, 400/409/413/415 for bad requests, 429 (with `Retry-After`) after 20 a minute from one client. |
+| `GET /api/gifts?page=<slug>` | Public. `{ pageId, feeBps, gifts }`: the page's paid gifts (after the seed gifts for `maya-turns-8`, which is also the page without `page`), each only `{ name, amountCents, message }`. 404 for an unknown page or a bad slug. |
+| `POST /api/payments` | JSON `{ page, amount, name, message, payWith, idempotencyKey }`; without `page` it is for `maya-turns-8`. The gift and fee book to that stored page's portfolio and Gift grove revenue; any portfolio in the body is ignored. 404 for an unknown page. 201 `{ payment }` for a new gift, 200 for a repeat of the same key, 402 for the decline card, 400/409/413/415 for bad requests, 429 (with `Retry-After`) after 20 a minute from one client. |
 | `GET /api/payments/<id>` | `{ payment }`, or 404. Never the card number or the payment reference. |
-| `POST /api/pages` | Signed in. JSON `{ who, occasion, date, goalCents, payoutDate, idempotencyKey }`. Creates a gift page owned by the organiser and queues its one FinTekkers portfolio, `campaign/<slug>`. 201 `{ page }`, 200 for a repeat of the same key by the same owner, 401 `signin_required`, 400 `invalid_page`/`invalid_key`, 409 `slug_taken`/`key_reused`, 413/415/403/429 as for payments. |
-| `GET /api/pages/<slug>` | Public: `{ page: { slug, title, occasion, date, goalCents, payoutDate, example } }`, never its owner. 404 for an unknown page. |
+| `POST /api/pages` | Signed in. JSON `{ who, occasion, date, goalCents, payoutDate, note, idempotencyKey }` (`note` optional, up to 500 characters). Creates a gift page owned by the organiser and queues its one FinTekkers portfolio, `campaign/<slug>`. 201 `{ page }`, 200 for a repeat of the same key by the same owner, 401 `signin_required`, 400 `invalid_page`/`invalid_key`, 409 `slug_taken`/`key_reused`, 413/415/403/429 as for payments. |
+| `GET /api/pages/<slug>` | Public: `{ page: { slug, title, child, occasion, date, note, goalCents, payoutDate, example, isOwner } }`, never its owner. `isOwner` is true only for the owner's own session. 404 for an unknown page or a bad slug. |
 | `GET /api/pages/<slug>/dashboard` | `{ page, gifts, example }`. Open to everyone for `maya-turns-8`; otherwise 401 `signin_required` signed out, 404 for an unknown page, 403 `not_owner` for anyone but the owner. |
 | `POST /api/session` | JSON `{ credential }` (Google's ID token). 201 `{ token, expiresAt, user: { email, name, admin } }`, 401 `signin_refused` for any bad token, 429 (with `Retry-After`) after 10 a minute from one client, 503 `signin_not_configured` with no client ID or `signin_unavailable` when Google's keys cannot be fetched. |
 | `DELETE /api/session` | Signed in. Logs out: 204, or 401. |
 | `GET /api/me` | Signed in. `{ user }`, or 401. |
 | `GET /api/my/pages` | Signed in. `{ pages }`, the organiser's own, newest first, or 401. |
 | `GET /api/admin/fees` | Admins only. `{ feeBps, fees, ledger }`: the fee totals by page, and the "Gift grove revenue" portfolio as read back from FinTekkers (`{ booked, revenue, pending, status, readAt }`, or null when it cannot be read). 401 signed out, 403 `admins_only` for anyone else. |
-| `GET /api/balances?page=maya-turns-8` | The demo page's (`campaign/demo-gift-2026-11`) balances as read back from FinTekkers, never the revenue: `{ booked: true, page, close, pending, status, readAt }`, or `{ booked: false, pending, status, readAt }` before the portfolio exists. `status` is `live`, or `stale` when the last read failed: the figures are then the last good read, from `readAt`. 404 for any other page, 503 "Booked balances are unavailable right now." when bookings are off or nothing has been read yet. |
+| `GET /api/balances?page=<slug>` | A page's balances (`maya-turns-8` without `page`). Open to everyone for the demo page; a created page's only for its owner: 401 `signin_required` signed out, 403 `not_owner` for anyone else. The demo page's (`campaign/demo-gift-2026-11`) balances as read back from FinTekkers, never the revenue: `{ booked: true, page, close, pending, status, readAt }`, or `{ booked: false, pending, status, readAt }` before the portfolio exists. `status` is `live`, or `stale` when the last read failed: the figures are then the last good read, from `readAt`. A created page's are from its own `campaign/<slug>`. 404 for an unknown page or a bad slug, 503 "Booked balances are unavailable right now." when bookings are off or nothing has been read yet. |
 | `OPTIONS /api/*` | CORS preflight: 204 for an allowed origin (methods `GET, POST, DELETE`, headers `Content-Type, Authorization`), 403 otherwise. |
 
 "Signed in" means the request carries `Authorization: Bearer <session token>`.
@@ -232,9 +242,8 @@ default 5% fee: 21.25 in total). The demo page's portfolio is
 - Only real closes with their dates and source go in `config/tbil-closes.json`.
   The tests use their own sale price, which lives in `test/` only.
 
-**Limits.** Pages created through `POST /api/pages` get their own portfolio,
-but they cannot take payments yet: Give and the checkout are the demo page's,
-and the static site renders only the demo page. Gifts paid after the payout
+**Limits.** Pages created before GGS-18 have no owner, so their dashboards
+answer 403 for everyone. Gifts paid after the payout
 date book as cash and are not paid out again. One API instance only: one JSON
 store and one worker.
 

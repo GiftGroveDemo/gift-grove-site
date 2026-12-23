@@ -8,7 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import { giftPage, giftList, paidGift, publicGift, feeRevenue, gifts as seedGifts } from './src/data.js';
+import {
+  giftPage, giftList, paidGift, publicGift, feeRevenue, isSlug, gifts as seedGifts,
+} from './src/data.js';
 import { quote } from './src/fees.js';
 import { loadFeeBps, loadTbilCloses, closesMap, isIsoDate } from './src/config.js';
 import { createStore } from './src/store.js';
@@ -23,7 +25,7 @@ import {
 } from './src/handlers/ledgerSteps.js';
 import { scaled, valueCents, UNIT_PLACES } from './src/money.js';
 import { pillCents, MAX_NAME, MAX_MESSAGE } from './src/pages/give.js';
-import { OCCASIONS, MAX_WHO } from './src/pages/start.js';
+import { OCCASIONS, MAX_WHO, MAX_NOTE } from './src/pages/start.js';
 import { parseOrigins, isAllowedOrigin, corsHeaders } from './src/cors.js';
 import { createLimiter, clientKey } from './src/rateLimit.js';
 import {
@@ -35,8 +37,9 @@ const MAX_BODY = 8 * 1024;
 const DEFAULT_STORE_FILE = path.join(ROOT, 'data', 'store.json');
 const KEY_RE = /^[A-Za-z0-9-]{8,64}$/;
 const PAYMENT_PATH_RE = /^\/api\/payments\/([A-Za-z0-9_-]{1,80})$/;
-const PAGE_PATH_RE = /^\/api\/pages\/([a-z0-9-]{1,48})$/;
-const DASHBOARD_PATH_RE = /^\/api\/pages\/([a-z0-9-]{1,48})\/dashboard$/;
+// The slug in these two is checked with isSlug() by the handler.
+const PAGE_PATH_RE = /^\/api\/pages\/([^/]{1,80})$/;
+const DASHBOARD_PATH_RE = /^\/api\/pages\/([^/]{1,80})\/dashboard$/;
 
 const HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow',
@@ -51,6 +54,7 @@ const fail = (status, error, message, headers) => ({ status, body: { error, mess
 const UNAVAILABLE_BALANCES = 'Booked balances are unavailable right now.';
 const SIGNIN_REQUIRED = 'Please sign in with Google first.';
 const DASHBOARD_SIGNIN = 'Log in to see this dashboard.';
+const PAGE_NOT_FOUND = 'We could not find that gift page.';
 const MIN_GOAL_CENTS = 2500;
 const MAX_GOAL_CENTS = 10000000;
 
@@ -83,18 +87,28 @@ function getQuote(url, req, ctx) {
   }
 }
 
-// The page's gifts: seed gifts plus the payments in this API's store. Public,
-// so never a gift's fee or card processing.
+// The stored gift page for a slug from the request, or null: the slug must
+// pass isSlug() and name the demo page or a created one. Never a fallback.
+const findGiftPage = (ctx, slug) => (isSlug(slug) ? ctx.pageFor(slug) : null);
+
+// A created page belongs to the organiser whose Google sub it was created with.
+const ownsPage = (page, organiser) => typeof page.ownerSub === 'string' && page.ownerSub === organiser.sub;
+
+// A page's gifts (?page=<slug>; the demo page without it): its payments in
+// this API's store, after the seed gifts for the demo page. Public, like the
+// messages on the page, so never a gift's fee or card processing.
 function getGifts(url, req, ctx) {
+  const page = findGiftPage(ctx, url.searchParams.get('page') ?? giftPage.slug);
+  if (!page) return fail(404, 'not_found', PAGE_NOT_FOUND);
   return {
     status: 200,
-    body: { pageId: giftPage.slug, feeBps: ctx.feeBps, gifts: giftList(ctx.store.listPayments(giftPage.slug)).map(publicGift) },
+    body: { pageId: page.slug, feeBps: ctx.feeBps, gifts: giftList(ctx.store.listPayments(page.slug), page).map(publicGift) },
   };
 }
 
 function getPayment(url, req, ctx, id) {
   const p = ctx.store.findPayment(id);
-  if (!p || p.pageId !== giftPage.slug) return fail(404, 'not_found', 'We could not find that gift.');
+  if (!p) return fail(404, 'not_found', 'We could not find that gift.');
   return { status: 200, body: { payment: publicPayment(p) } };
 }
 
@@ -133,7 +147,9 @@ async function readJSONPost(req, ctx, words, limiter = ctx.limiter) {
   return { body };
 }
 
-// Pay: the mock test-mode checkout. Everything after the body is read runs
+// Pay: the mock test-mode checkout, for the gift page named in `page` (the
+// demo page without it). Its bookings go to that stored page's portfolio,
+// never to one named in the body. Everything after the body is read runs
 // synchronously, so two requests with the same key cannot both pass the
 // duplicate check. The card number is never stored, logged or echoed.
 async function postPayment(url, req, ctx) {
@@ -141,6 +157,9 @@ async function postPayment(url, req, ctx) {
   if (read.error) return read.error;
   const { body } = read;
   const field = (name) => (Object.hasOwn(body, name) ? body[name] : undefined);
+  // Only a body with no page at all is for the demo page (its built Give page sends none).
+  const page = findGiftPage(ctx, field('page') === undefined ? giftPage.slug : field('page'));
+  if (!page) return fail(404, 'not_found', PAGE_NOT_FOUND);
   const amount = field('amount');
   const amountCents = pillCents(typeof amount === 'number' ? String(amount) : amount);
   const name = field('name') ?? '';
@@ -155,7 +174,7 @@ async function postPayment(url, req, ctx) {
   if (typeof key !== 'string' || !KEY_RE.test(key)) return fail(400, 'invalid_key', 'That payment reference is not valid.');
   const guestName = name.trim();
 
-  const prior = ctx.store.findPaymentByKey(giftPage.slug, key);
+  const prior = ctx.store.findPaymentByKey(page.slug, key);
   if (prior) {
     if (prior.giftCents !== amountCents || prior.guestName !== guestName || prior.message !== message) {
       return fail(409, 'key_reused', 'This gift was already paid with other details. Open the Give page again to send a new gift.');
@@ -169,7 +188,7 @@ async function postPayment(url, req, ctx) {
 
   const record = Object.freeze({
     id: `gift_${randomUUID()}`,
-    pageId: giftPage.slug,
+    pageId: page.slug,
     giftCents: q.giftCents,
     processingCents: q.processingCents,
     feeCents: q.feeCents,
@@ -202,8 +221,9 @@ function pageSlug(who, date) {
 // Start: a signed-in organiser creates a gift page, which belongs to them, and
 // queues its one FinTekkers portfolio. The owner is the session's Google sub,
 // never anything in the body. A repeat of the same idempotencyKey by the same
-// owner gives the same page back (200), never a second one.
-// Created pages cannot take payments yet: Give and the checkout are the demo page's.
+// owner gives the same page back (200), never a second one. The page then
+// takes gifts on its own Give screen, and its sweep and payout run on its
+// date and payout date (the booking worker plans every stored page).
 async function postPage(url, req, ctx) {
   const read = await readJSONPost(req, ctx, { one: 'gift page', plural: 'gift pages', title: 'Gift pages' });
   if (read.error) return read.error;
@@ -211,18 +231,21 @@ async function postPage(url, req, ctx) {
   if (!organiser) return fail(401, 'signin_required', SIGNIN_REQUIRED);
   const field = (name) => (Object.hasOwn(read.body, name) ? read.body[name] : undefined);
   const who = typeof field('who') === 'string' ? field('who').trim() : '';
+  const note = field('note') ?? '';
   const fields = {
     who,
     occasion: field('occasion'),
     date: field('date'),
     goalCents: field('goalCents'),
     payoutDate: field('payoutDate'),
+    note: typeof note === 'string' ? note.trim() : note,
   };
   const key = field('idempotencyKey');
   const slug = who.length <= MAX_WHO && isIsoDate(fields.date) ? pageSlug(who, fields.date) : null;
   if (!slug || !OCCASIONS.includes(fields.occasion) || !isIsoDate(fields.payoutDate) || fields.payoutDate <= fields.date ||
-      !Number.isSafeInteger(fields.goalCents) || fields.goalCents < MIN_GOAL_CENTS || fields.goalCents > MAX_GOAL_CENTS) {
-    return fail(400, 'invalid_page', 'Please give a name, an occasion, a date, a goal of $25 or more and a later payout date.');
+      !Number.isSafeInteger(fields.goalCents) || fields.goalCents < MIN_GOAL_CENTS || fields.goalCents > MAX_GOAL_CENTS ||
+      typeof fields.note !== 'string' || fields.note.length > MAX_NOTE) {
+    return fail(400, 'invalid_page', `Please give a name, an occasion, a date, a goal of $25 or more, a later payout date and a note of up to ${MAX_NOTE} characters.`);
   }
   if (typeof key !== 'string' || !KEY_RE.test(key)) return fail(400, 'invalid_key', 'That gift page reference is not valid.');
 
@@ -329,20 +352,26 @@ function getMyPages(url, req, ctx) {
 }
 
 // A gift page's public details: open to everyone, and never its owner.
+// isOwner only says whether the caller's own session owns it (always false
+// for the demo page), so the page can show its organiser the dashboard link.
 function getPublicPage(url, req, ctx, slug) {
-  const page = slug === giftPage.slug ? giftPage : ctx.store.findPage(slug);
-  if (!page) return fail(404, 'not_found', 'We could not find that gift page.');
+  const page = findGiftPage(ctx, slug);
+  if (!page) return fail(404, 'not_found', PAGE_NOT_FOUND);
+  const organiser = page === giftPage ? null : sessionOf(req, ctx);
   return {
     status: 200,
     body: {
       page: {
         slug: page.slug,
         title: page.title,
+        child: page.child,
         occasion: page.occasion,
         date: page.date,
+        note: typeof page.note === 'string' ? page.note : '',
         goalCents: page.goalCents,
         payoutDate: page.payoutDate,
         example: page === giftPage,
+        isOwner: organiser !== null && ownsPage(page, organiser),
       },
     },
   };
@@ -360,14 +389,15 @@ function getDashboard(url, req, ctx, slug) {
     gifts: payments.map(publicGift),
     example,
   });
+  if (!isSlug(slug)) return fail(404, 'not_found', PAGE_NOT_FOUND);
   if (slug === giftPage.slug) {
     return { status: 200, body: body(giftPage, giftList(ctx.store.listPayments(giftPage.slug)), true) };
   }
   const organiser = sessionOf(req, ctx);
   if (!organiser) return fail(401, 'signin_required', DASHBOARD_SIGNIN);
   const page = ctx.store.findPage(slug);
-  if (!page) return fail(404, 'not_found', 'We could not find that gift page.');
-  if (typeof page.ownerSub !== 'string' || page.ownerSub !== organiser.sub) return fail(403, 'not_owner', DASHBOARD_SIGNIN);
+  if (!page) return fail(404, 'not_found', PAGE_NOT_FOUND);
+  if (!ownsPage(page, organiser)) return fail(403, 'not_owner', DASHBOARD_SIGNIN);
   return { status: 200, body: body(page, ctx.store.listPayments(slug).map(paidGift), false) };
 }
 
@@ -427,19 +457,24 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-// The demo page's balances: 'live' (the last read worked), 'stale' (it failed,
-// so the last good read with its readAt) or 'unavailable' (nothing read yet).
-// A result, good or failed, is kept for balancesCacheMs, and requests during
-// a read share it, so FinTekkers sees at most one read per period.
-function balancesView(ctx) {
-  const c = ctx.balances;
+// A page's balances: 'live' (the last read worked), 'stale' (it failed, so
+// the last good read with its readAt) or 'unavailable' (nothing read yet).
+// Each page has its own entry. A result, good or failed, is kept for
+// balancesCacheMs, and requests during a read share it, so FinTekkers sees at
+// most one read per page per period. Only stored pages get an entry.
+function balancesView(ctx, page) {
+  let c = ctx.balances.get(page.slug);
+  if (!c) {
+    c = { last: null, failed: false, until: 0, inFlight: null };
+    ctx.balances.set(page.slug, c);
+  }
   const current = () => {
     if (!c.failed) return { status: 'live', ...c.last };
     return c.last ? { status: 'stale', ...c.last } : { status: 'unavailable' };
   };
   if (!c.inFlight && (c.last || c.failed) && ctx.now() < c.until) return Promise.resolve(current());
   if (!c.inFlight) {
-    c.inFlight = withTimeout(readBalances(ctx, giftPage), ctx.balancesTimeoutMs)
+    c.inFlight = withTimeout(readBalances(ctx, page), ctx.balancesTimeoutMs)
       .then((body) => {
         c.last = { body, readAt: new Date(ctx.now()).toISOString() };
         c.failed = false;
@@ -455,32 +490,41 @@ function balancesView(ctx) {
   return c.inFlight.then(current);
 }
 
-// The demo page's balances, as read back from FinTekkers: never totals worked
-// out from the store, and never the revenue (that is GET /api/admin/fees).
-// 503 with a fixed message when bookings are off or nothing could be read yet;
-// the upstream error is never sent.
+// A page's balances (?page=<slug>; the demo page without it), as read back
+// from its own FinTekkers portfolio: never totals worked out from the store,
+// and never the revenue (that is GET /api/admin/fees). The demo page's are
+// open to everyone; a created page's only to its owner (401 signed out, 403
+// for anyone else). 503 with a fixed message when bookings are off or nothing
+// could be read yet; the upstream error is never sent.
 async function getBalances(url, req, ctx) {
-  const slug = url.searchParams.get('page') ?? giftPage.slug;
-  if (slug !== giftPage.slug) return fail(404, 'not_found', 'We could not find that gift page.');
+  const page = findGiftPage(ctx, url.searchParams.get('page') ?? giftPage.slug);
+  if (!page) return fail(404, 'not_found', PAGE_NOT_FOUND);
+  if (page !== giftPage) {
+    const organiser = sessionOf(req, ctx);
+    if (!organiser) return fail(401, 'signin_required', DASHBOARD_SIGNIN);
+    if (!ownsPage(page, organiser)) return fail(403, 'not_owner', DASHBOARD_SIGNIN);
+  }
   if (!ctx.ledger) return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
-  const view = await balancesView(ctx);
+  const view = await balancesView(ctx, page);
   if (view.status === 'unavailable') return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
   const { revenue, ...body } = view.body;
   return { status: 200, body: { ...body, status: view.status, readAt: view.readAt } };
 }
 
 // Fee revenue, for admins only: verified emails listed in GIFTGROVE_ADMIN_EMAILS.
-// fees is worked out from the store's gifts; ledger is the "Gift grove revenue"
+// fees is worked out from every page's gifts in the store (the demo page's
+// seed gifts too), one row per page; ledger is the "Gift grove revenue"
 // portfolio as read back from FinTekkers ({ booked, pending, revenue?, status,
 // readAt }), or null when it cannot be read.
 async function getAdminFees(url, req, ctx) {
   const organiser = sessionOf(req, ctx);
   if (!organiser) return fail(401, 'signin_required', SIGNIN_REQUIRED);
   if (!isAdmin(organiser, ctx)) return fail(403, 'admins_only', 'Admins only.');
-  const fees = feeRevenue(giftList(ctx.store.listPayments(giftPage.slug)));
+  const pages = [giftPage, ...ctx.store.listPages()];
+  const fees = feeRevenue(pages.map((page) => ({ page, gifts: giftList(ctx.store.listPayments(page.slug), page) })));
   let ledger = null;
   if (ctx.ledger) {
-    const view = await balancesView(ctx);
+    const view = await balancesView(ctx, giftPage);
     if (view.status !== 'unavailable') {
       const { page, close, ...rest } = view.body;
       ledger = { ...rest, status: view.status, readAt: view.readAt };
@@ -615,7 +659,7 @@ export function createServer({
     now,
     balancesCacheMs,
     balancesTimeoutMs,
-    balances: { last: null, failed: false, until: 0, inFlight: null },
+    balances: new Map(),
   };
   // Saving comes first, before any other payment.succeeded listener; the
   // booking jobs are queued after it.

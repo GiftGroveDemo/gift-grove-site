@@ -52,38 +52,50 @@ export const paidGift = (p) => ({
   feeCents: p.feeCents,
 });
 
-export function giftList(payments = []) {
-  return [...gifts, ...payments.map(paidGift)];
+// A gift page's address name: lowercase words joined by single hyphens, at
+// most 60 characters. The API and the screens check every slug with this one
+// pattern before looking it up; created pages' slugs (pageSlug() in server.js)
+// always pass it.
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const isSlug = (s) => typeof s === 'string' && s.length <= 60 && SLUG_RE.test(s);
+
+// The seed gifts are the demo page's alone: a created page lists only its payments.
+export function giftList(payments = [], page = giftPage) {
+  return [...(page.slug === giftPage.slug ? gifts : []), ...payments.map(paidGift)];
 }
 
 // What a public answer may say about a gift: never its fee or card processing,
 // so fee revenue cannot be added up from them.
 export const publicGift = (g) => ({ name: g.name, amountCents: g.amountCents, message: g.message });
 
-export function summary(list = gifts) {
+export function summary(list = gifts, goalCents = giftPage.goalCents) {
   const givenCents = list.reduce((sum, g) => sum + g.amountCents, 0);
   return {
     givenCents,
     count: list.length,
-    pct: Math.round((givenCents / giftPage.goalCents) * 1000) / 10,
+    pct: Math.round((givenCents / goalCents) * 1000) / 10,
   };
 }
 
-// Paid gifts carry the fee they were charged; seed gifts were at the default rate.
-export function feeRevenue(list = gifts) {
-  const quotes = list.map((g) => (g.feeCents === undefined ? quote(g.amountCents) : g));
-  const row = {
-    title: giftPage.title,
-    slug: giftPage.slug,
-    count: list.length,
-    givenCents: summary(list).givenCents,
-    feeCents: quotes.reduce((sum, q) => sum + q.feeCents, 0),
-    processingCents: quotes.reduce((sum, q) => sum + q.processingCents, 0),
-  };
+// Fee revenue over every gift page: groups is [{ page, gifts }], one per page,
+// with each page's gift list from giftList(). Paid gifts carry the fee they
+// were charged; seed gifts were at the default rate.
+export function feeRevenue(groups = [{ page: giftPage, gifts }]) {
+  const rows = groups.map(({ page, gifts: list }) => {
+    const quotes = list.map((g) => (g.feeCents === undefined ? quote(g.amountCents) : g));
+    return {
+      title: page.title,
+      slug: page.slug,
+      count: list.length,
+      givenCents: summary(list, page.goalCents).givenCents,
+      feeCents: quotes.reduce((sum, q) => sum + q.feeCents, 0),
+      processingCents: quotes.reduce((sum, q) => sum + q.processingCents, 0),
+    };
+  });
   return {
-    feeCents: row.feeCents,
-    processingCents: row.processingCents,
-    pages: 1,
-    rows: [row],
+    feeCents: rows.reduce((sum, r) => sum + r.feeCents, 0),
+    processingCents: rows.reduce((sum, r) => sum + r.processingCents, 0),
+    pages: rows.length,
+    rows,
   };
 }

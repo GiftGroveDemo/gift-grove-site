@@ -9,7 +9,7 @@ import {
   regionsHTML, balanceRegionsHTML, ownerDashboardHTML, signInNeededHTML, adminFeesHTML, adminsOnlyHTML,
   UNAVAILABLE, PAGES_UNAVAILABLE,
 } from './regions.js';
-import { giftPage } from './data.js';
+import { giftPage, isSlug } from './data.js';
 
 const TIMEOUT_MS = 5000;
 
@@ -49,12 +49,13 @@ async function getJSON(fetchFn, url, init = {}) {
   return { res, body };
 }
 
-// The page's gifts from GET /api/gifts: { gifts, feeBps }, or null when there
-// is no API base, the API cannot be reached or it answers with anything else.
-export async function loadLive(base, fetchFn = fetch) {
-  if (!base) return null;
+// A gift page's gifts from GET /api/gifts?page=<slug>: { gifts, feeBps }, or
+// null when there is no API base, the API cannot be reached or it answers
+// with anything else (a 404 for an unknown page too).
+export async function loadLive(base, fetchFn = fetch, slug = giftPage.slug) {
+  if (!base || !isSlug(slug)) return null;
   try {
-    const { res, body } = await getJSON(fetchFn, `${base}/api/gifts`);
+    const { res, body } = await getJSON(fetchFn, `${base}/api/gifts?page=${encodeURIComponent(slug)}`);
     if (!res.ok || !body || !Array.isArray(body.gifts) || !body.gifts.every(isGift) || !isFeeBps(body.feeBps)) return null;
     return { gifts: body.gifts, feeBps: body.feeBps };
   } catch {
@@ -63,11 +64,13 @@ export async function loadLive(base, fetchFn = fetch) {
 }
 
 // The Give form's fields -> the POST /api/payments body. Takes FormData or
-// [name, value] pairs; other fields are dropped.
+// [name, value] pairs; other fields are dropped. `page` is there only on a
+// created page's Give screen (the demo page's form has no page field).
 export function paymentFields(entries) {
   const form = new Map(entries);
   const field = (name) => (isText(form.get(name)) ? form.get(name) : '');
   return {
+    ...(form.has('page') ? { page: field('page') } : {}),
     amount: field('amount'),
     name: field('name'),
     message: field('message'),
@@ -107,16 +110,37 @@ export async function loadPayment(base, id, fetchFn = fetch) {
   }
 }
 
-// Where Pay goes after a saved payment. siteRoot is the site's root URL.
+// Where Pay goes after a saved payment: its own page's thank-you screen.
+// siteRoot is the site's root URL.
 export function thanksUrl(payment, siteRoot) {
-  const url = new URL(`g/${giftPage.slug}/thanks/`, siteRoot);
+  const demo = payment.pageId === undefined || payment.pageId === giftPage.slug;
+  const url = new URL(demo ? `g/${giftPage.slug}/thanks/` : 'g/thanks/', siteRoot);
+  if (!demo) url.searchParams.set('p', payment.pageId);
   url.searchParams.set('payment', payment.id);
   return url.href;
 }
 
-// Live data -> the HTML for every [data-region] on the pages.
-export function liveRegions(live) {
-  return regionsHTML(live.gifts);
+// Where Start goes once a page is created: the new page, with its
+// "Your gift page is ready" panel.
+export function createdPageUrl(page, siteRoot) {
+  const url = new URL('g/', siteRoot);
+  url.searchParams.set('p', page.slug);
+  url.searchParams.set('created', '1');
+  return url.href;
+}
+
+// The gift page a shared screen is for: ?p=<slug> (or GGS-18's dashboard
+// links, ?page=<slug>), or null when it is missing or not a slug.
+export function slugFromQuery(search) {
+  const q = new URLSearchParams(search);
+  const slug = q.get('p') ?? q.get('page');
+  return isSlug(slug) ? slug : null;
+}
+
+// Live data -> the HTML for every [data-region] on the pages, for the page
+// the gifts are for (the demo page by default).
+export function liveRegions(live, page = giftPage) {
+  return regionsHTML(live.gifts, page);
 }
 
 // Pay is only enabled once the API has answered.
@@ -158,11 +182,12 @@ function isBalances(b) {
 // GET /api/balances: the page's balances as read back from
 // FinTekkers ({ booked: false, pending } before the portfolio exists), with
 // status 'live' or 'stale' and the readAt of the figures, or null when there
-// is no API base, the API cannot be reached or it says unavailable.
-export async function loadBalances(base, page = giftPage.slug, fetchFn = fetch) {
+// is no API base, the API cannot be reached or it says unavailable (or, for a
+// created page, that the token is not its owner's).
+export async function loadBalances(base, page = giftPage.slug, fetchFn = fetch, token = '') {
   if (!base) return null;
   try {
-    const { res, body } = await getJSON(fetchFn, `${base}/api/balances?page=${encodeURIComponent(page)}`);
+    const { res, body } = await getJSON(fetchFn, `${base}/api/balances?page=${encodeURIComponent(page)}`, { headers: authHeaders(token) });
     return res.ok && isBalances(body) ? body : null;
   } catch {
     return null;
@@ -178,8 +203,8 @@ export function balanceElements(doc) {
 
 // Fills the balances regions (any may be missing) with the read-back
 // balances. regions: { holdings, 'value-today' } elements.
-export async function renderBalances(regions, base, page = giftPage.slug, fetchFn = fetch) {
-  const balances = await loadBalances(base, page, fetchFn);
+export async function renderBalances(regions, base, page = giftPage.slug, fetchFn = fetch, token = '') {
+  const balances = await loadBalances(base, page, fetchFn, token);
   const html = balanceRegionsHTML(balances);
   for (const [name, el] of Object.entries(regions)) {
     if (el && Object.hasOwn(html, name)) el.innerHTML = html[name];
@@ -198,6 +223,7 @@ export function startFields(entries) {
     date: field('date'),
     goalCents: /^\d{1,6}$/.test(goal) ? Number(goal) * 100 : null,
     payoutDate: field('payout'),
+    note: field('note'),
     idempotencyKey: field('idempotency_key'),
   };
 }
@@ -294,8 +320,6 @@ export async function loadMyPages(base, token, fetchFn = fetch) {
   return Array.isArray(r.body.pages) && r.body.pages.every(isListedPage) ? { ok: true, pages: r.body.pages } : { ok: false, status: 0 };
 }
 
-const SLUG_RE = /^[a-z0-9-]{1,48}$/;
-
 function isDashboard(b) {
   const p = b.page;
   return p !== null && typeof p === 'object' && isCreatedPage(p) && isInt(p.goalCents) && isIsoDate(p.payoutDate) &&
@@ -305,10 +329,26 @@ function isDashboard(b) {
 // GET /api/pages/:slug/dashboard: { ok: true, body } or { ok: false, status }.
 // The demo page's answers with no token; any other only for its owner.
 export async function loadDashboard(base, slug, token, fetchFn = fetch) {
-  if (!isText(slug) || !SLUG_RE.test(slug)) return { ok: false, status: 404 };
+  if (!isSlug(slug)) return { ok: false, status: 404 };
   const r = await getAuthed(base, `/api/pages/${slug}/dashboard`, token, fetchFn);
   if (!r.ok) return r;
   return isDashboard(r.body) ? r : { ok: false, status: 0 };
+}
+
+function isPublicPage(p) {
+  return p !== null && typeof p === 'object' && isSlug(p.slug) && isText(p.title) && isText(p.child) && isText(p.occasion) &&
+    isIsoDate(p.date) && isText(p.note) && isInt(p.goalCents) && p.goalCents > 0 && isIsoDate(p.payoutDate) &&
+    typeof p.example === 'boolean' && typeof p.isOwner === 'boolean';
+}
+
+// GET /api/pages/:slug, with the organiser's token when there is one (so
+// isOwner can be true): { ok: true, page } or { ok: false, status }, where
+// 404 is no such page (or not a slug) and 0 no API or no answer.
+export async function loadPage(base, slug, token = '', fetchFn = fetch) {
+  if (!isSlug(slug)) return { ok: false, status: 404 };
+  const r = await getAuthed(base, `/api/pages/${slug}`, token, fetchFn);
+  if (!r.ok) return r.status === 404 ? r : { ok: false, status: 0 };
+  return isPublicPage(r.body.page) && r.body.page.slug === slug ? { ok: true, page: r.body.page } : { ok: false, status: 0 };
 }
 
 // A dashboard answer -> its HTML: the dashboard for the owner, and

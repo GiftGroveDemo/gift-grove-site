@@ -1,7 +1,7 @@
 // The parts of the pages that show gifts. Pure string functions: the build
 // renders them with the seed gifts (under a "Demo data" label), and
 // public/app.js renders them again with the live gifts from the Gift grove API.
-import { esc, site, formatDate, giftProgress } from './layout.js';
+import { esc, site, formatDate, giftProgress, pageUrl } from './layout.js';
 import { quote, formatUSD, formatWhole } from './fees.js';
 import { summaryHTML } from './summary.js';
 import { giftPage, summary } from './data.js';
@@ -18,10 +18,12 @@ export const NOT_YET_BOOKED = 'Not yet booked in FinTekkers.';
 export const PAGES_UNAVAILABLE = 'Gift pages cannot be created right now.';
 export const DASHBOARD_SIGNIN = 'Log in to see this dashboard';
 export const ADMINS_ONLY = 'Admins only';
+export const PAGE_NOT_FOUND = "We couldn't find that gift page";
+export const PAGE_UNAVAILABLE = 'This gift page is unavailable right now.';
 
 // Raised amount, progress bar and gift count (home sample card and gift page).
-export function progressHTML(gifts) {
-  return giftProgress(giftPage, summary(gifts));
+export function progressHTML(gifts, page = giftPage) {
+  return giftProgress(page, summary(gifts, page.goalCents));
 }
 
 // The messages wall on the gift page.
@@ -61,7 +63,7 @@ export function feeStatsHTML(r) {
 // The by-page rows on Fee revenue, from GET /api/admin/fees' fees.
 export function feeRowsHTML(fees) {
   return fees.rows.map(
-      (row) => `<tr><th scope="row"><a class="text-link" href="${site(`/g/${esc(row.slug)}/`)}">${esc(row.title)}</a></th><td class="num">${row.count}</td><td class="num">${formatUSD(row.givenCents)}</td><td class="num">${formatUSD(row.feeCents)}</td><td class="num">${formatUSD(row.processingCents)}</td></tr>`,
+      (row) => `<tr><th scope="row"><a class="text-link" href="${pageUrl(row.slug)}">${esc(row.title)}</a></th><td class="num">${row.count}</td><td class="num">${formatUSD(row.givenCents)}</td><td class="num">${formatUSD(row.feeCents)}</td><td class="num">${formatUSD(row.processingCents)}</td></tr>`,
     )
     .join('\n        ');
 }
@@ -74,8 +76,9 @@ export function bankHTML(connected) {
       <p class="hint">Test mode: no real bank is contacted. In this demo it only marks the bank as connected.</p>`;
 }
 
-// The thank-you card for a saved payment (as GET /api/payments/:id returns it).
-export function thanksHTML({ giftCents, guestName = '', feeBps, last4 = null }) {
+// The thank-you card for a saved payment (as GET /api/payments/:id returns it),
+// on its gift page (as GET /api/pages/:slug returns it).
+export function thanksHTML({ giftCents, guestName = '', feeBps, last4 = null }, page = giftPage) {
   const q = quote(giftCents, { feeBps });
   const heading = guestName ? `Thank you, ${esc(guestName)}!` : 'Thank you!';
   const paidWith = last4
@@ -84,20 +87,20 @@ export function thanksHTML({ giftCents, guestName = '', feeBps, last4 = null }) 
   return `<section class="card thanks" aria-labelledby="thanks-title">
   <svg class="thanks-mark" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true" focusable="false"><circle cx="32" cy="32" r="32" fill="#e3ebdf"/><path d="M32 50V30" stroke="#1f3d2b" stroke-width="4" stroke-linecap="round"/><path d="M32 32c-2-9-9-13-18-12 1 9 8 14 18 12z" fill="#3c6b4f"/><path d="M32 27c1-8 7-13 16-13 0 9-6 14-16 13z" fill="#1f3d2b"/></svg>
   <h1 id="thanks-title">${heading}</h1>
-  <p class="lede">Your ${formatUSD(q.giftCents)} gift is on its way to ${esc(giftPage.child)}. You paid ${formatUSD(q.totalCents)}.</p>
-  ${summaryHTML(giftCents, giftPage.child, feeBps)}
+  <p class="lede">Your ${formatUSD(q.giftCents)} gift is on its way to ${esc(page.child)}. You paid ${formatUSD(q.totalCents)}.</p>
+  ${summaryHTML(giftCents, page.child, feeBps)}
   <p class="hint">${paidWith}</p>
   <p class="actions">
-    <a class="btn btn-primary" href="${site(`/g/${giftPage.slug}/`)}">Back to ${esc(giftPage.title)}</a>
+    <a class="btn btn-primary" href="${pageUrl(page.slug)}">Back to ${esc(page.title)}</a>
     <a class="btn btn-ghost" href="${site('/start/')}">Start your own gift page</a>
   </p>
 </section>`;
 }
 
-// Every live region by its data-region name, for one gift list.
-export function regionsHTML(gifts) {
+// Every live region by its data-region name, for one page's gift list.
+export function regionsHTML(gifts, page = giftPage) {
   return {
-    progress: progressHTML(gifts),
+    progress: progressHTML(gifts, page),
     wall: wallHTML(gifts),
     'dashboard-stats': dashboardStatsHTML(gifts),
     'gift-rows': giftRowsHTML(gifts),
@@ -215,17 +218,26 @@ export function signInNeededHTML() {
 </section>`;
 }
 
-// An owner's dashboard, from GET /api/pages/:slug/dashboard.
+// An owner's dashboard, from GET /api/pages/:slug/dashboard. The holdings
+// and Value today start as unavailable; public/app.js fills them from the
+// page's own GET /api/balances.
 export function ownerDashboardHTML({ page, gifts, example }) {
   return `<header class="page-head">
   <p class="eyebrow">${example ? 'Example' : 'My gift page'}</p>
   <h1>${esc(page.title)}</h1>
-  <p class="lede">FinTekkers portfolio ${esc(page.portfolio)} · ${page.booking === 'done' ? 'set up' : 'being set up'}</p>
+  <p class="lede">FinTekkers portfolio ${esc(page.portfolio)} · ${page.booking === 'done' ? 'set up' : 'being set up'} · <a class="text-link" href="${pageUrl(page.slug)}">View the public page</a></p>
 </header>
 <section class="stats" aria-label="Totals">
   ${dashboardStatsHTML(gifts)}
   <div class="card stat"><p class="stat-label">Goal</p><p class="stat-value">${formatWhole(page.goalCents)}</p></div>
+  <div class="card stat" data-balances="value-today">${valueTodayHTML(null)}</div>
   <div class="card stat"><p class="stat-label">Payout</p><p class="stat-value">${formatDate(page.payoutDate, { short: true })}</p><p class="hint">To your bank (test)</p></div>
+</section>
+<section class="card" aria-labelledby="holdings-title">
+  <h2 id="holdings-title">Where the gifts are</h2>
+  <div data-balances="holdings">
+  ${holdingsHTML(null)}
+  </div>
 </section>
 <section class="card" aria-labelledby="gifts-title">
   <h2 id="gifts-title">Gifts</h2>
@@ -267,10 +279,24 @@ export function adminFeesHTML({ fees, ledger }) {
 </section>`;
 }
 
-// Start: the answer to Create gift page (createPage() in live.js).
+// Start: the answer to Create gift page (createPage() in live.js). On
+// success app.js then opens the new page.
 export function startStatusHTML(result) {
   if (result.ok) {
-    return `Gift page created: ${esc(result.page.title)}. Its FinTekkers portfolio ${esc(result.page.portfolio)} is being set up. In this demo, created pages cannot take payments yet.`;
+    return `Gift page created: ${esc(result.page.title)}. Its FinTekkers portfolio ${esc(result.page.portfolio)} is being set up. Opening your gift page…`;
   }
   return esc(result.message);
+}
+
+// A shared gift page screen whose page did not load: status 404 (no such
+// page, or a slug that is not one) or anything else (no API, or no answer).
+export function pageStatusHTML(status) {
+  const [heading, lede] = status === 404
+    ? [PAGE_NOT_FOUND, 'Check the link you were sent, or ask the organiser for it again.']
+    : ['Gift page not loaded', PAGE_UNAVAILABLE];
+  return `<section class="card thanks" aria-labelledby="page-status-title">
+  <h1 id="page-status-title">${esc(heading)}</h1>
+  <p class="lede" role="status">${esc(lede)}</p>
+  <p class="actions"><a class="btn btn-primary" href="${site('/')}">Go to the home page</a> <a class="btn btn-ghost" href="${site('/start/')}">Start a gift page</a></p>
+</section>`;
 }

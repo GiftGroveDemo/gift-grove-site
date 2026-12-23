@@ -32,7 +32,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // The browser modules. They are copied flat next to public/app.js, which
 // imports them as ./summary.js, ./live.js and so on: keep this layout flat
 // (src/ itself is flat for the same reason). The link test checks every import.
-const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'money.js', 'regions.js', 'summary.js'];
+const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'money.js', 'regions.js', 'screens.js', 'summary.js'];
 
 // Empty (no API), an https origin, or plain http for local development only.
 // An https page could not call any other http API (mixed content).
@@ -77,6 +77,10 @@ export function pages({ apiBase = '', googleClientId = '', feeBps = loadFeeBps()
     [`${g}/index.html`]: gift.render(cfg),
     [`${g}/give/index.html`]: give.render({ feeBps, ...cfg }),
     [`${g}/thanks/index.html`]: give.renderThanksShell(cfg),
+    // The shared screens of created pages, which read the page from ?p=.
+    'g/index.html': gift.renderShell(cfg),
+    'g/give/index.html': give.render({ feeBps, shell: true, ...cfg }),
+    'g/thanks/index.html': give.renderThanksShell({ shell: true, ...cfg }),
     'my/index.html': my.render(cfg),
     'dashboard/index.html': dashboard.renderOwner(cfg),
     [`dashboard/${giftPage.slug}/index.html`]: dashboard.render(cfg),

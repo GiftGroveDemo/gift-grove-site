@@ -30,7 +30,7 @@ const FORBIDDEN = [
 // The one module that may name the FinTekkers host and read the key.
 const FINTEKKERS_CLIENT = 'src/handlers/fintekkersClient.js';
 // The modules build.js copies into docs/ for the browser.
-const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'money.js', 'regions.js', 'summary.js'];
+const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'money.js', 'regions.js', 'screens.js', 'summary.js'];
 // Google: the issuer and key set the API checks sign-in against, and the
 // Google Identity Services origins the pages may load.
 const ALLOWED_URLS = [

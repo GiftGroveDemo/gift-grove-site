@@ -5,10 +5,14 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import {
   buildSite, readTree, treeDiff, textTree, brokenLinks, references, attr, elements,
-  DEMO_NOTE, NOINDEX, text,
+  DEMO_NOTE, NOINDEX, text, startSite, get,
 } from './helpers.js';
+import { fakeDocument, textOf } from './fakeDom.js';
+import { wireShell } from '../src/screens.js';
+import { PAGE_NOT_FOUND } from '../src/regions.js';
 import { checkApiBase, buildApiBase, buildGoogleClientId } from '../build.js';
 import { previewApiBase } from '../preview.js';
 import { loadApiBase, API_CONFIG_FILE } from '../src/config.js';
@@ -279,4 +283,64 @@ test('guardrail 4: no hosting or deploy setup is added for the API', () => {
     /\.service$/.test(f));
   assert.deepEqual(deploy, []);
   assert.ok(!existsSync(path.join(ROOT, '.github', 'workflows')));
+});
+
+// GGS-17: the shared screens of created pages.
+const SHELLS = {
+  'g/index.html': '/g/', 'g/give/index.html': '/g/give/', 'g/thanks/index.html': '/g/thanks/', 'dashboard/index.html': '/dashboard/',
+};
+
+test('GGS-17 metric 2: the built site serves the public, Give, thanks and dashboard screens under /gift-grove-site/ for a slug made after the build', async () => {
+  const site = await startSite(fresh.dir);
+  try {
+    const slug = `new-${Date.now()}-01`;
+    const seen = {};
+    for (const [file, dir] of Object.entries(SHELLS)) {
+      const { res, html } = await get(site.base, `/gift-grove-site${dir}?p=${slug}&payment=gift_x`);
+      assert.equal(res.status, 200, dir);
+      assert.equal(html, readTree(fresh.dir)[file].toString('utf8'), `${dir} is the built ${file}`);
+      assert.ok(html.includes(NOINDEX), `${dir}: noindex`);
+      assert.ok(text(html).includes(DEMO_NOTE), `${dir}: demo note`);
+      assert.match(html, /\sdata-shell="(gift|give|thanks|dashboard)"/, dir);
+      assert.doesNotMatch(html, /<script\b(?![^>]*\ssrc=)/, `${dir}: no inline script`);
+      for (const m of html.matchAll(/<(\w+)\b[^>]*\sdata-page-field="[a-z]+"[^>]*>([^<]*)</g)) {
+        assert.equal(m[2], '', `${dir}: the ${m[0]} slot is empty in the build`);
+      }
+      seen[dir] = html;
+    }
+    assert.ok((seen['/g/give/'].match(/data-page-field=/g) ?? []).length >= 3, 'Give has the page slots');
+    assert.match(seen['/g/give/'], /<input type="hidden" name="page" value=""/);
+    assert.ok(!text(seen['/g/']).includes('Maya') && !text(seen['/g/give/']).includes('Maya'), 'no demo page text on the shared screens');
+
+    // An unknown slug, served from the built site: the API says 404, so the screen says so.
+    for (const dir of Object.values(SHELLS)) {
+      const doc = fakeDocument(seen[dir], { search: `?p=${slug}` });
+      const calls = [];
+      const notFound = async (url) => {
+        calls.push(String(url));
+        return { ok: false, status: 404, json: async () => ({ error: 'not_found' }) };
+      };
+      assert.equal((await wireShell({ doc, base: 'https://api.invalid', request: notFound })).status, 404, dir);
+      assert.ok(textOf(doc.querySelector('[data-shell]')).startsWith(PAGE_NOT_FOUND), dir);
+      assert.deepEqual(calls, [`https://api.invalid/api/pages/${slug}`], dir);
+    }
+  } finally {
+    await site.close();
+  }
+});
+
+// SHA-256 of the demo page's four built files as the base commit (with
+// GGS-18 merged, 3551acc) built them; M1a keeps docs/ equal to the build.
+const MAYA_FILES = {
+  'g/maya-turns-8/index.html': 'b6192d1979f25ff938e377510cfa8d80fbd337b30ef3adf08ce4ffa1b2d0c7b9',
+  'g/maya-turns-8/give/index.html': '7156f822be2281364202a1a1867e4a6b0ea8b33ca974b26173269b99179384e2',
+  'g/maya-turns-8/thanks/index.html': '86a0bd2053534af7ffbd925831cff0bb570c3722a0510f06dbc68ea06bbde7cf',
+  'dashboard/maya-turns-8/index.html': '7d718f9114ee75a8fc76c94ef6d1acad646d346aafbae701f82298bc4a0eddab',
+};
+
+test("GGS-17 guardrail 1: Maya's four built files are byte for byte what the base commit built", () => {
+  const tree = readTree(fresh.dir);
+  for (const [file, sha] of Object.entries(MAYA_FILES)) {
+    assert.equal(createHash('sha256').update(tree[file]).digest('hex'), sha, file);
+  }
 });

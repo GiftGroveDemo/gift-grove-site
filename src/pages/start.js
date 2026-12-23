@@ -6,12 +6,13 @@ import { bankHTML } from '../regions.js';
 
 export const OCCASIONS = ['Birthday', 'First day of school', 'Graduation', 'New baby', 'Something else'];
 export const MAX_WHO = 60;
+export const MAX_NOTE = 500;
 
 // Static page: public/app.js swaps in the connected bank for ?bank=connected.
 // With an API base, app.js sends Create gift page to POST /api/pages for the
-// signed-in organiser and shows the result in data-start-status (signed out,
-// data-start-signin says to sign in first); without one the form opens the
-// example page.
+// signed-in organiser, shows the result in data-start-status and then opens
+// the new page (signed out, data-start-signin says to sign in first); without
+// one the form opens the example page.
 export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBase = '', googleClientId = '' } = {}) {
   const body = `
 <header class="page-head">
@@ -44,7 +45,7 @@ export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBas
     </div>
     <div class="field">
       <label for="note">Note for guests</label>
-      <textarea id="note" name="note" rows="4" maxlength="500" placeholder="What the gifts are for, in your own words"></textarea>
+      <textarea id="note" name="note" rows="4" maxlength="${MAX_NOTE}" placeholder="What the gifts are for, in your own words"></textarea>
     </div>
     <div class="field">
       <label for="photo">Photo</label>

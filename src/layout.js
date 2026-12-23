@@ -2,6 +2,7 @@
 // /layout.js). The page shell itself, page(), is build-only: src/shell.js.
 import { esc } from './html.js';
 import { formatWhole } from './fees.js';
+import { giftPage } from './data.js';
 
 export { esc };
 
@@ -9,6 +10,18 @@ export { esc };
 // asset carries it: site('/start/') is '/gift-grove-site/start/'.
 export const BASE = '/gift-grove-site';
 export const site = (p) => BASE + p;
+
+// A gift page's screen: '' (its public page), 'give', 'thanks' or 'dashboard'.
+// The demo page keeps its own built paths; every created page shares one
+// built screen each, which reads the slug from ?p= (GitHub Pages can only
+// serve files that existed at build time).
+export function pageUrl(slug, screen = '') {
+  if (slug === giftPage.slug) {
+    return site(screen === 'dashboard' ? `/dashboard/${slug}/` : `/g/${slug}/${screen ? `${screen}/` : ''}`);
+  }
+  const dir = screen === 'dashboard' ? '/dashboard/' : `/g/${screen ? `${screen}/` : ''}`;
+  return site(`${dir}?p=${encodeURIComponent(slug)}`);
+}
 
 export const SIGNIN_NOT_SET_UP = 'Sign-in is not set up';
 

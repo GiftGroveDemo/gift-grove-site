@@ -7,9 +7,10 @@ import { bankHTML, thanksHTML, startStatusHTML, myPagesHTML } from './regions.js
 import { authHTML } from './layout.js';
 import {
   apiBase, loadLive, liveRegions, payState, paymentFields, submitPayment, loadPayment, thanksUrl, prefill,
-  renderBalances, balanceElements, startFields, createPage, googleClientId, signIn, signOut, loadMyPages,
-  loadDashboard, dashboardView, loadAdminFees, adminFeesView,
+  renderBalances, balanceElements, startFields, createPage, createdPageUrl, googleClientId, signIn, signOut, loadMyPages,
+  loadAdminFees, adminFeesView,
 } from './live.js';
+import { wireShell } from './screens.js';
 
 const SITE_ROOT = new URL('./', import.meta.url);
 const base = apiBase(document);
@@ -38,6 +39,17 @@ function readSession() {
   return null;
 }
 const session = readSession();
+
+// A created page's shared screen ([data-shell]: its public page, Give,
+// thank-you or dashboard): screens.js loads the page named in ?p= and fills
+// it in. The demo page's own steps below never run on these screens.
+const shellRoot = document.querySelector('[data-shell]');
+const shellReady = shellRoot
+  ? wireShell({ doc: document, base, token: session?.token ?? '' }).then((result) => {
+    if (result?.status === 401 && session) endSession();
+    return result;
+  })
+  : Promise.resolve(null);
 
 // Nav: Log out when signed in, else Google's button (when a client ID and an
 // API were built in). Google's credential goes to the API once and is dropped.
@@ -84,6 +96,7 @@ if (form) {
   const payStatus = form.querySelector('[data-pay-status]');
   const payError = form.querySelector('[data-pay-error]');
   const showSummary = (dollars) => {
+    out.dataset.cents = String(dollars * 100);
     out.innerHTML = summaryHTML(dollars * 100, out.dataset.child, Number(out.dataset.feeBps));
   };
   form.querySelector('[data-update-total]')?.remove();
@@ -131,17 +144,20 @@ if (form) {
     payButton.disabled = false;
   });
 
-  loadLive(base).then((live) => {
-    const state = payState(live);
-    payButton.disabled = state.disabled;
-    payStatus.textContent = state.text;
-    payStatus.hidden = !state.disabled;
-  });
+  // On a created page's Give screen, screens.js enables Pay once the page loads.
+  if (!shellRoot) {
+    loadLive(base).then((live) => {
+      const state = payState(live);
+      payButton.disabled = state.disabled;
+      payStatus.textContent = state.text;
+      payStatus.hidden = !state.disabled;
+    });
+  }
 }
 
 // Gift page, home and the example dashboard: swap the demo gifts for live ones.
 const regions = document.querySelectorAll('[data-region]');
-if (regions.length) {
+if (regions.length && !shellRoot) {
   loadLive(base).then((live) => {
     if (!live) return;
     const html = liveRegions(live);
@@ -154,7 +170,7 @@ if (regions.length) {
 
 // The example dashboard: the balances read back from FinTekkers.
 const balanceRegions = balanceElements(document);
-if (Object.keys(balanceRegions).length) renderBalances(balanceRegions, base);
+if (Object.keys(balanceRegions).length && !shellRoot) renderBalances(balanceRegions, base);
 
 // Start: with an API, Create gift page creates the signed-in organiser's page
 // (and its portfolio) through the API; signed out, it asks them to sign in.
@@ -175,9 +191,12 @@ if (startForm && base) {
     const result = await createPage(base, startFields(new FormData(startForm)), undefined, session.token);
     if (result.status === 401) endSession();
     status.innerHTML = startStatusHTML(result);
-    // Keep the reference after a failure, so a retry cannot create twice; a
-    // created page frees the form for the next one.
-    if (result.ok) startForm.elements.namedItem('idempotency_key').value = crypto.randomUUID();
+    // A created page opens at once, with its share and dashboard links. Keep
+    // the reference after a failure, so a retry cannot create twice.
+    if (result.ok) {
+      location.assign(createdPageUrl(result.page, SITE_ROOT));
+      return;
+    }
     button.disabled = false;
   });
 }
@@ -188,16 +207,6 @@ if (myPages && session) {
   loadMyPages(base, session.token).then((result) => {
     if (result.ok) myPages.innerHTML = myPagesHTML(result.pages);
     else if (result.status === 401) endSession();
-  });
-}
-
-// An organiser's dashboard (?page=<slug>): only the owner gets it from the
-// API; anyone else sees "Log in to see this dashboard".
-const ownerDashboard = document.querySelector('[data-owner-dashboard]');
-if (ownerDashboard) {
-  loadDashboard(base, params.get('page'), session?.token ?? '').then((result) => {
-    if (!result.ok && result.status === 401 && session) endSession();
-    ownerDashboard.innerHTML = dashboardView(result);
   });
 }
 
@@ -212,7 +221,7 @@ if (adminFees && session) {
 
 // Thank-you: the payment named in ?payment=.
 const thanks = document.querySelector('[data-thanks]');
-if (thanks) {
+if (thanks && !shellRoot) {
   loadPayment(base, params.get('payment')).then((payment) => {
     if (payment) thanks.innerHTML = thanksHTML(payment);
   });
@@ -222,19 +231,22 @@ if (thanks) {
 const bank = document.querySelector('[data-bank]');
 if (bank && params.get('bank') === 'connected') bank.innerHTML = bankHTML(true);
 
-// Gift page: Copy link.
-for (const button of document.querySelectorAll('[data-copy]')) {
-  const input = document.getElementById(button.dataset.copy);
-  const status = document.querySelector('[data-copy-status]');
-  input.value = new URL(input.value, location.href).href;
-  button.hidden = false;
-  button.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(input.value);
-      if (status) status.textContent = 'Link copied.';
-    } catch {
-      input.select();
-      if (status) status.textContent = 'Press Ctrl+C (or Cmd+C) to copy the selected link.';
-    }
-  });
-}
+// Gift page: Copy link (on a shared screen, once screens.js has set the link).
+shellReady.then(() => {
+  for (const button of document.querySelectorAll('[data-copy]')) {
+    const input = document.getElementById(button.dataset.copy);
+    if (!input) continue;
+    const status = document.querySelector('[data-copy-status]');
+    input.value = new URL(input.value, location.href).href;
+    button.hidden = false;
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(input.value);
+        if (status) status.textContent = 'Link copied.';
+      } catch {
+        input.select();
+        if (status) status.textContent = 'Press Ctrl+C (or Cmd+C) to copy the selected link.';
+      }
+    });
+  }
+});

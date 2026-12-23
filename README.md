@@ -157,7 +157,7 @@ The token is never read from a URL or a body.
 - `src/shell.js`: the page shell, build only (noindex, CSP, viewport, demo note, header with nav, footer).
 - `src/layout.js`: the pieces shared with the browser: the `/gift-grove-site` base path, dates, the nav's sign-in slot.
 - `src/auth.js`: checks Google ID tokens and makes session tokens, for the API.
-- `config/google.json`: `clientId`, the public Google client ID `npm run build` writes into the pages. Empty until the owner adds it.
+- `config/google.json`: `clientId`, the public Google client ID `npm run build` writes into the pages. Set to the live public ID `290113601275-3g2n23dbvn4d7ubqr5c300ffclcvdgb3.apps.googleusercontent.com`. Set it to `""` to turn sign-in off.
 - `src/regions.js`: the parts of pages that show gifts, rendered by the build (demo data) and by the browser (live data).
 - `src/live.js`: the browser's calls to the API and the pure steps around them. `public/app.js` connects them to the page.
 - `src/fees.js`: `quote(amountCents, { feeBps })`, the fee maths in integer cents. The fee rate is `feeBps` in `config/fees.json` (500 = 5%).

@@ -1,7 +1,7 @@
 import { page } from '../layout.js';
 import { formatRate, DEFAULT_FEE_BPS } from '../fees.js';
 import { gifts } from '../data.js';
-import { feeStatsHTML, feeRowsHTML, DEMO_LABEL } from '../regions.js';
+import { feeStatsHTML, feeRowsHTML, bookedRevenueHTML, DEMO_LABEL } from '../regions.js';
 
 export function render({ gifts: list = gifts, feeBps = DEFAULT_FEE_BPS, apiBase = '' } = {}) {
   const body = `
@@ -13,6 +13,12 @@ export function render({ gifts: list = gifts, feeBps = DEFAULT_FEE_BPS, apiBase 
 </header>
 <section class="stats" aria-label="Totals" data-region="fee-stats">
   ${feeStatsHTML(list)}
+</section>
+<section class="card" aria-labelledby="booked-revenue-title">
+  <h2 id="booked-revenue-title">Gift grove revenue in FinTekkers</h2>
+  <div data-balances="booked-revenue">
+  ${bookedRevenueHTML(null)}
+  </div>
 </section>
 <section class="card" aria-labelledby="by-page-title">
   <h2 id="by-page-title">By gift page</h2>

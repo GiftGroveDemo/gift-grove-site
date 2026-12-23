@@ -1,13 +1,10 @@
-import { page, esc, site, formatDate } from '../layout.js';
-import { formatUSD } from '../fees.js';
-import { giftPage, gifts, holdings } from '../data.js';
-import { dashboardStatsHTML, giftRowsHTML, DEMO_LABEL, DEMO_LABEL_FIXED } from '../regions.js';
+import { page, esc, site } from '../layout.js';
+import { giftPage, gifts } from '../data.js';
+import { dashboardStatsHTML, giftRowsHTML, holdingsHTML, DEMO_LABEL } from '../regions.js';
 
-// The holdings stay demo data (the seed TBIL units at a real, dated close)
-// even when the gifts are live, so they keep their own label.
+// The holdings are only ever the balances read back from FinTekkers through
+// the API (public/app.js fills them in); the build has none to show.
 export function render({ gifts: list = gifts, apiBase = '' } = {}) {
-  const h = holdings();
-  const closeDate = formatDate(h.date, { short: true });
   const body = `
 <header class="page-head">
   <p class="eyebrow">My gift page</p>
@@ -20,16 +17,8 @@ export function render({ gifts: list = gifts, apiBase = '' } = {}) {
 </section>
 <section class="card" aria-labelledby="holdings-title">
   <h2 id="holdings-title">Where ${esc(giftPage.child)}'s gifts are</h2>
-  ${DEMO_LABEL_FIXED}
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th scope="col">Holding</th><th scope="col" class="num">Shares</th><th scope="col" class="num">Price</th><th scope="col" class="num">Value</th></tr></thead>
-      <tbody>
-        <tr><th scope="row">${esc(h.symbol)} <span class="hint">${esc(h.name)}</span></th><td class="num">${h.units.toFixed(4)}</td><td class="num">$${esc(h.close)} <span class="hint">(close ${closeDate})</span></td><td class="num">${formatUSD(h.valueCents)}</td></tr>
-        <tr><th scope="row">Cash</th><td class="num">—</td><td class="num">—</td><td class="num">${formatUSD(h.cashCents)}</td></tr>
-      </tbody>
-      <tfoot><tr><th scope="row">Total</th><td></td><td></td><td class="num">${formatUSD(h.totalCents)}</td></tr></tfoot>
-    </table>
+  <div data-balances="holdings">
+  ${holdingsHTML(null)}
   </div>
 </section>
 <section class="card" aria-labelledby="gifts-title">

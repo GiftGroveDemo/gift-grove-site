@@ -5,7 +5,9 @@
 // An empty API base means no API is configured: nothing here makes a request,
 // and the pages keep their demo data with Pay unavailable.
 import { PILLS_CENTS, MAX_GIFT_CENTS, isFeeBps } from './fees.js';
-import { regionsHTML, UNAVAILABLE } from './regions.js';
+import {
+  regionsHTML, holdingsHTML, bookedRevenueHTML, UNAVAILABLE, PAGES_UNAVAILABLE,
+} from './regions.js';
 import { giftPage } from './data.js';
 
 const TIMEOUT_MS = 5000;
@@ -126,4 +128,80 @@ export function prefill(search) {
     message: q.get('message') ?? '',
     payWith: q.get('pay_with'),
   };
+}
+
+const isInt = (v) => Number.isSafeInteger(v);
+const isIntOrNull = (v) => v === null || isInt(v);
+const isDecimal = (v) => typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v);
+
+function isBalances(b) {
+  if (b === null || typeof b !== 'object' || !isInt(b.pending)) return false;
+  if (b.booked === false) return true;
+  const p = b.page;
+  const r = b.revenue;
+  return b.booked === true && p !== null && typeof p === 'object' && r !== null && typeof r === 'object' &&
+    isText(p.portfolio) && isInt(p.giftedCents) && isInt(p.cashCents) && isDecimal(p.tbilUnits) &&
+    isIntOrNull(p.tbilValueCents) && isIntOrNull(p.totalCents) &&
+    isText(r.portfolio) && isInt(r.feeCents) && isInt(r.interestCents) && isInt(r.totalCents) &&
+    (b.close === null || (b.close && isText(b.close.date) && isDecimal(b.close.close)));
+}
+
+// GET /api/balances: the page's and revenue's balances as read back from
+// FinTekkers ({ booked: false, pending } before the portfolio exists), or null
+// when there is no API base, the API cannot be reached or it says unavailable.
+export async function loadBalances(base, page = giftPage.slug, fetchFn = fetch) {
+  if (!base) return null;
+  try {
+    const { res, body } = await getJSON(fetchFn, `${base}/api/balances?page=${encodeURIComponent(page)}`);
+    return res.ok && isBalances(body) ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+// Fills the holdings and booked-revenue regions (either may be missing) with
+// the read-back balances. regions: { holdings, 'booked-revenue' } elements.
+export async function renderBalances(regions, base, page = giftPage.slug, fetchFn = fetch) {
+  const balances = await loadBalances(base, page, fetchFn);
+  if (regions.holdings) regions.holdings.innerHTML = holdingsHTML(balances);
+  if (regions['booked-revenue']) regions['booked-revenue'].innerHTML = bookedRevenueHTML(balances);
+  return balances;
+}
+
+// The Start form's fields -> the POST /api/pages body. Goal is in dollars.
+export function startFields(entries) {
+  const form = new Map(entries);
+  const field = (name) => (isText(form.get(name)) ? form.get(name) : '');
+  const goal = field('goal');
+  return {
+    who: field('who'),
+    occasion: field('occasion'),
+    date: field('date'),
+    goalCents: /^\d{1,6}$/.test(goal) ? Number(goal) * 100 : null,
+    payoutDate: field('payout'),
+    idempotencyKey: field('idempotency_key'),
+  };
+}
+
+function isCreatedPage(p) {
+  return p !== null && typeof p === 'object' && isText(p.slug) && isText(p.title) && isText(p.portfolio);
+}
+
+// POST /api/pages: { ok: true, page } or { ok: false, status, message }.
+// status 0 means the API could not be reached (or there is none).
+export async function createPage(base, fields, fetchFn = fetch) {
+  const unavailable = { ok: false, status: 0, message: PAGES_UNAVAILABLE };
+  if (!base) return unavailable;
+  try {
+    const { res, body } = await getJSON(fetchFn, `${base}/api/pages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(fields),
+    });
+    if (res.ok && body && isCreatedPage(body.page)) return { ok: true, page: body.page };
+    const message = body && isText(body.message) ? body.message : 'Something went wrong. Please try again.';
+    return { ok: false, status: res.status, message };
+  } catch {
+    return unavailable;
+  }
 }

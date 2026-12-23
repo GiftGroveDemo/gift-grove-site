@@ -32,7 +32,7 @@
   <h1>Start a gift page</h1>
   <p class="lede">Tell guests who the gifts are for. You can change everything later.</p>
 </header>
-<form class="split" method="get" action="/gift-grove-site/g/maya-turns-8/">
+<form class="split" method="get" action="/gift-grove-site/g/maya-turns-8/" data-start-form>
   <section class="card form-card" aria-labelledby="details-title">
     <h2 id="details-title">The gift page</h2>
     <div class="field">
@@ -82,16 +82,17 @@
       <h2 id="payout-title">Payout</h2>
       <div class="field">
         <label for="payout">Payout date</label>
-        <input id="payout" name="payout" type="date" value="2026-12-25">
-        <p class="hint">For example 25 December 2026.</p>
+        <input id="payout" name="payout" type="date" value="2026-12-24">
+        <p class="hint">For example 24 December 2026.</p>
       </div>
       <h3>Bank for payout <span class="badge">Test mode</span></h3>
       <div data-bank><a class="btn btn-ghost" href="/gift-grove-site/start/?bank=connected">Connect bank (test)</a>
       <p class="hint">Test mode: no real bank is contacted. In this demo it only marks the bank as connected.</p></div>
     </section>
     <div class="card">
+      <input type="hidden" name="idempotency_key" value="" aria-label="Gift page reference">
       <button class="btn btn-accent btn-block" type="submit">Create gift page</button>
-      <p class="hint">Demo: opens the example page for Maya.</p>
+      <p class="hint" data-start-status role="status">Demo: opens the example page for Maya.</p>
     </div>
   </aside>
 </form>

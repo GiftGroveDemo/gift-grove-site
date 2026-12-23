@@ -8,10 +8,11 @@ import { giftPage, summary, holdings, feeRevenue } from './data.js';
 
 // Prerendered next to seed data; app.js removes it once live gifts load.
 export const DEMO_LABEL = '<p class="badge demo-data" data-demo-label>Demo data</p>';
-// For data that stays demo even with the API up (the holdings).
-export const DEMO_LABEL_FIXED = '<p class="badge demo-data">Demo data</p>';
 
 export const UNAVAILABLE = 'Payments are unavailable right now.';
+export const BALANCES_UNAVAILABLE = 'Booked balances are unavailable right now.';
+export const NOT_YET_BOOKED = 'Not yet booked in FinTekkers.';
+export const PAGES_UNAVAILABLE = 'Gift pages cannot be created right now.';
 
 // Raised amount, progress bar and gift count (home sample card and gift page).
 export function progressHTML(gifts) {
@@ -103,4 +104,55 @@ export function regionsHTML(gifts) {
     'fee-stats': feeStatsHTML(gifts),
     'fee-rows': feeRowsHTML(gifts),
   };
+}
+
+// The balances from GET /api/balances: null (no API, or it could not be read),
+// { booked: false } or the read-back figures. Never totals from the site.
+function balancesNote(balances) {
+  if (!balances) return `<p class="status" role="status">${esc(BALANCES_UNAVAILABLE)}</p>`;
+  const pending = balances.pending ? ` ${balances.pending} booking${balances.pending === 1 ? '' : 's'} still pending.` : '';
+  if (!balances.booked) return `<p class="status" role="status">${esc(NOT_YET_BOOKED)}${esc(pending)}</p>`;
+  return null;
+}
+
+// My gift page: where the gifts are, as booked in the page's own portfolio.
+export function holdingsHTML(balances) {
+  const note = balancesNote(balances);
+  if (note) return note;
+  const p = balances.page;
+  const c = balances.close;
+  const price = c ? `$${esc(c.close)} <span class="hint">(close ${formatDate(c.date, { short: true })})</span>` : '—';
+  const money = (cents) => (cents === null ? '—' : formatUSD(cents));
+  return `<p class="hint">Read back from FinTekkers portfolio ${esc(p.portfolio)}. Gifted ${formatUSD(p.giftedCents)}.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Holding</th><th scope="col" class="num">Shares</th><th scope="col" class="num">Price</th><th scope="col" class="num">Value</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">TBIL</th><td class="num">${esc(p.tbilUnits)}</td><td class="num">${price}</td><td class="num">${money(p.tbilValueCents)}</td></tr>
+        <tr><th scope="row">Cash</th><td class="num">—</td><td class="num">—</td><td class="num">${formatUSD(p.cashCents)}</td></tr>
+      </tbody>
+      <tfoot><tr><th scope="row">Total</th><td></td><td></td><td class="num">${money(p.totalCents)}</td></tr></tfoot>
+    </table>
+  </div>`;
+}
+
+// Fee revenue: the "Gift grove revenue" portfolio, as booked.
+export function bookedRevenueHTML(balances) {
+  const note = balancesNote(balances);
+  if (note) return note;
+  const r = balances.revenue;
+  return `<p class="hint">Read back from FinTekkers portfolio ${esc(r.portfolio)}.</p>
+  <dl class="summary-list">
+    <div><dt>Fees booked</dt><dd>${formatUSD(r.feeCents)}</dd></div>
+    <div><dt>TBIL interest booked</dt><dd>${formatUSD(r.interestCents)}</dd></div>
+    <div class="summary-total"><dt>Revenue balance</dt><dd>${formatUSD(r.totalCents)}</dd></div>
+  </dl>`;
+}
+
+// Start: the answer to Create gift page (createPage() in live.js).
+export function startStatusHTML(result) {
+  if (result.ok) {
+    return `Gift page created: ${esc(result.page.title)}. Its FinTekkers portfolio ${esc(result.page.portfolio)} is being set up. In this demo, created pages cannot take payments yet.`;
+  }
+  return esc(result.message);
 }

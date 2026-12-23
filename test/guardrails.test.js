@@ -7,6 +7,9 @@ import {
   startServer, buildSite, startSite, get, text, elements, elementWith, attr, urls, internalLinks, SITE,
 } from './helpers.js';
 import { tbil, summary } from '../src/data.js';
+import { loadTbilCloses, TBIL_CLOSES_FILE } from '../src/config.js';
+import { sharesFor, formatUnits } from '../src/money.js';
+import { holdingsHTML } from '../src/regions.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -15,15 +18,19 @@ const PAGES = [
   '/dashboard/maya-turns-8/', '/team/fees/', '/no-such-page',
 ].map((p) => SITE + p);
 
+const FINTEKKERS = [/fintekkers\.org/i, /FINTEKKERS_API_KEY/];
 const FORBIDDEN = [
   /stripe\.com/i,
   /js\.stripe/i,
   /sk_(live|test)_/,
   /pk_(live|test)_/,
   /rk_(live|test)_/,
-  /fintekkers\.org/i,
-  /FINTEKKERS_API_KEY/,
+  ...FINTEKKERS,
 ];
+// The one module that may name the FinTekkers host and read the key.
+const FINTEKKERS_CLIENT = 'src/handlers/fintekkersClient.js';
+// The modules build.js copies into docs/ for the browser.
+const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'money.js', 'regions.js', 'summary.js'];
 const ALLOWED_URLS = ['http://www.w3.org/2000/svg', 'http://localhost', 'http://127.0.0.1', 'https://giftgrovedemo.github.io'];
 // The published site may not point at anyone's own machine (owner ruling).
 const DOCS_ALLOWED_URLS = ['http://www.w3.org/2000/svg', 'https://giftgrovedemo.github.io'];
@@ -56,9 +63,12 @@ test('source has no Stripe, FinTekkers or key-like strings and no outside URLs',
   const files = ['server.js', 'build.js', 'preview.js', 'package.json'].map((f) => path.join(ROOT, f));
   files.push(...(await textFiles(path.join(ROOT, 'src'))), ...(await textFiles(path.join(ROOT, 'public'))));
   assert.ok(files.length > 10);
+  assert.ok(files.includes(path.join(ROOT, FINTEKKERS_CLIENT)), 'the client module is scanned');
   for (const file of files) {
     const src = await readFile(file, 'utf8');
-    for (const re of FORBIDDEN) assert.doesNotMatch(src, re, `${path.relative(ROOT, file)} matches ${re}`);
+    const rel = path.relative(ROOT, file).split(path.sep).join('/');
+    const banned = rel === FINTEKKERS_CLIENT ? FORBIDDEN.filter((re) => !FINTEKKERS.includes(re)) : FORBIDDEN;
+    for (const re of banned) assert.doesNotMatch(src, re, `${rel} matches ${re}`);
     for (const [url] of src.matchAll(/https?:\/\/[^\s"'`)<>]+/g)) {
       assert.ok(ALLOWED_URLS.some((a) => url.startsWith(a)), `${path.relative(ROOT, file)}: outside URL ${url}`);
     }
@@ -128,19 +138,54 @@ test('a posted card number is never echoed', async () => {
 });
 
 test('TBIL price is the stored close, shown with its date in the same row', async () => {
-  const { html } = await get(srv.base, `${SITE}/dashboard/maya-turns-8/`);
-  const row = elements(html, 'tr').find((r) => text(r.inner).startsWith('TBIL'));
-  assert.ok(row, 'TBIL row');
-  const t = text(row.inner);
-  assert.ok(t.includes('$49.81'), t);
-  assert.ok(t.includes('24 Nov 2026'), t);
-  const holdings = elements(html, 'section').find((s) => /holdings-title/.test(s.attrs));
-  assert.ok(text(holdings.inner).includes('Demo data'), 'holdings are labelled demo data');
-  assert.doesNotMatch(holdings.inner, /data-demo-label/, 'the label stays when live gifts load');
+  const closes = loadTbilCloses();
   assert.equal(tbil.close, '49.81');
   assert.equal(tbil.date, '2026-11-24');
-  assert.equal(tbil.units, Number((summary().givenCents / 100 / Number(tbil.close)).toFixed(4)));
-  assert.equal(tbil.units, Number((42500 / 4981).toFixed(4)));
+  assert.equal(closes.get(tbil.date).close, tbil.close, 'data.js and config/tbil-closes.json agree');
+  assert.equal(tbil.units, '8.5324');
+  assert.equal(formatUnits(sharesFor(summary().givenCents, tbil.close)), tbil.units);
+
+  // The read-back holdings show the close with its date in the TBIL row.
+  const html = holdingsHTML({
+    booked: true, pending: 0, close: { date: tbil.date, close: tbil.close },
+    page: { portfolio: 'campaign/demo-gift-2026-11', giftedCents: 42500, cashCents: 0, tbilUnits: '8.5324', tbilValueCents: 42500, totalCents: 42500 },
+  });
+  const row = elements(html, 'tr').find((r) => text(r.inner).startsWith('TBIL'));
+  const t = text(row.inner);
+  assert.ok(t.includes('$49.81') && t.includes('24 Nov 2026'), t);
+
+  // The built page has no holdings figures of its own: only FinTekkers' read-back fills them.
+  const page = (await get(srv.base, `${SITE}/dashboard/maya-turns-8/`)).html;
+  const holdings = elementWith(page, 'div', 'data-balances', 'holdings');
+  assert.doesNotMatch(holdings, /8\.5324|\$\d/);
+});
+
+test('every TBIL close is real and dated: ISO dates and a source, and the test-only fixture stays in test/', async () => {
+  const raw = JSON.parse(await readFile(TBIL_CLOSES_FILE, 'utf8'));
+  assert.ok(raw.closes.length >= 1);
+  for (const c of raw.closes) {
+    assert.match(c.date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.match(c.settle, /^\d{4}-\d{2}-\d{2}$/);
+    assert.match(c.close, /^\d+\.\d{1,4}$/);
+    assert.ok(typeof c.source === 'string' && c.source.trim(), `${c.date}: source`);
+  }
+  // 49.965 is the payout sale fixture of the tests, never a price we book.
+  const files = ['server.js', 'build.js', 'preview.js', 'package.json', 'README.md'].map((f) => path.join(ROOT, f));
+  for (const dir of ['src', 'public', 'config', 'docs']) files.push(...(await textFiles(path.join(ROOT, dir))));
+  for (const file of files) {
+    assert.doesNotMatch(await readFile(file, 'utf8'), /49\.965/, path.relative(ROOT, file));
+  }
+});
+
+test('browser modules never import the API handlers, and only the API reads the key', async () => {
+  for (const file of SHARED) {
+    const src = await readFile(path.join(ROOT, 'src', file), 'utf8');
+    assert.doesNotMatch(src, /from\s+'[^']*handlers\//, `${file} imports from src/handlers/`);
+  }
+  const app = await readFile(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.doesNotMatch(app, /handlers\//);
+  const built = await readFile(path.join(ROOT, 'build.js'), 'utf8');
+  assert.ok(built.includes(`const SHARED = ${JSON.stringify(SHARED).replace(/"/g, "'").replace(/,/g, ', ')};`), 'SHARED list matches build.js');
 });
 
 test('header nav only links built pages', async () => {

@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildSite, startSite, get, text, elements, attr, internalLinks, SITE,
+  buildSite, startSite, get, text, elements, elementWith, attr, internalLinks, SITE,
   FOOTER_LINES, DEMO_NOTE, VIEWPORT, NOINDEX,
 } from './helpers.js';
 import { bankHTML } from '../src/regions.js';
@@ -98,7 +98,7 @@ test('Home: hero, buttons, sample card and four steps', () => {
   const card = elements(html, 'article').find((a) => /sample-card/.test(a.attrs));
   assert.ok(card, 'sample card');
   const ct = text(card.inner);
-  for (const s of ['Maya turns 8', '$425 of $1,000', '3 gifts · payout 25 December 2026']) {
+  for (const s of ['Maya turns 8', '$425 of $1,000', '3 gifts · payout 24 December 2026']) {
     assert.ok(ct.includes(s), `sample card lacks "${s}"`);
   }
   assert.match(card.inner, /<progress\b[^>]*value="425"[^>]*max="1000"/);
@@ -122,7 +122,7 @@ test('Gift page: photo, title, note, messages wall and side card', () => {
   const { html, t } = screen('gift');
   assert.match(html, /<img\b[^>]*src="\/gift-grove-site\/img\/maya.svg"/);
   for (const s of ['Maya turns 8', 'Maya is turning 8', 'Messages for Maya', '$425 of $1,000',
-    '3 gifts · payout 25 December 2026', 'Give', 'Copy link', 'Demo QR code']) {
+    '3 gifts · payout 24 December 2026', 'Give', 'Copy link', 'Demo QR code']) {
     assert.ok(t.includes(s) || html.includes(s), `gift page lacks "${s}"`);
   }
   assert.match(html, /<progress\b[^>]*value="425"[^>]*max="1000"/);
@@ -148,12 +148,13 @@ test('Give: four pills, name, message, card box and summary', () => {
 test('My gift page: totals, holdings and gifts table', () => {
   const { html, t } = screen('dashboard');
   for (const s of ['Maya turns 8', 'Given so far $425.00', 'Value at 24 Nov 2026 close $425.00',
-    'Payout 25 Dec 2026', "Where Maya's gifts are"]) {
+    'Payout 24 Dec 2026', "Where Maya's gifts are"]) {
     assert.ok(t.includes(s), `My gift page lacks "${s}"`);
   }
+  // With no API there are no booked balances to show, and the page says so.
+  const holdings = elementWith(html, 'div', 'data-balances', 'holdings');
+  assert.equal(text(holdings), 'Booked balances are unavailable right now.');
   const rows = elements(html, 'tr');
-  assertRowWith(rows, 'TBIL', '8.5324', 'holdings');
-  assertRowWith(rows, 'Cash', '$0.00', 'holdings');
   assertRowWith(rows, 'Grandma Rose', '$250', 'gifts');
   assertRowWith(rows, 'Uncle Dev', '$100', 'gifts');
   assertRowWith(rows, 'The Okafor family', '$75', 'gifts');
@@ -161,7 +162,8 @@ test('My gift page: totals, holdings and gifts table', () => {
 
 test('Fee revenue: totals and a row per gift page', () => {
   const { html, t } = screen('fees');
-  for (const s of ['Fee revenue $21.25', 'Card processing passed through $13.23', 'Gift pages 1']) {
+  for (const s of ['Fee revenue $21.25', 'Card processing passed through $13.23', 'Gift pages 1',
+    'Gift grove revenue in FinTekkers Booked balances are unavailable right now.']) {
     assert.ok(t.includes(s), `Fee revenue lacks "${s}"`);
   }
   const row = elements(html, 'tr').find((r) => text(r.inner).includes('Maya turns 8'));

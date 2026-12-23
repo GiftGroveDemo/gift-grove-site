@@ -3,7 +3,12 @@ import { giftPage } from '../data.js';
 import { formatRate, DEFAULT_FEE_BPS } from '../fees.js';
 import { bankHTML } from '../regions.js';
 
+export const OCCASIONS = ['Birthday', 'First day of school', 'Graduation', 'New baby', 'Something else'];
+export const MAX_WHO = 60;
+
 // Static page: public/app.js swaps in the connected bank for ?bank=connected.
+// With an API base, app.js sends Create gift page to POST /api/pages and shows
+// the result in data-start-status; without one the form opens the example page.
 export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBase = '' } = {}) {
   const body = `
 <header class="page-head">
@@ -11,21 +16,17 @@ export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBas
   <h1>Start a gift page</h1>
   <p class="lede">Tell guests who the gifts are for. You can change everything later.</p>
 </header>
-<form class="split" method="get" action="${site(`/g/${giftPage.slug}/`)}">
+<form class="split" method="get" action="${site(`/g/${giftPage.slug}/`)}" data-start-form>
   <section class="card form-card" aria-labelledby="details-title">
     <h2 id="details-title">The gift page</h2>
     <div class="field">
       <label for="who">Who is it for?</label>
-      <input id="who" name="who" type="text" maxlength="60" placeholder="Maya" autocomplete="off">
+      <input id="who" name="who" type="text" maxlength="${MAX_WHO}" placeholder="Maya" autocomplete="off">
     </div>
     <div class="field">
       <label for="occasion">Occasion</label>
       <select id="occasion" name="occasion">
-        <option>Birthday</option>
-        <option>First day of school</option>
-        <option>Graduation</option>
-        <option>New baby</option>
-        <option>Something else</option>
+        ${OCCASIONS.map((o) => `<option>${esc(o)}</option>`).join('\n        ')}
       </select>
     </div>
     <div class="field-row">
@@ -68,8 +69,9 @@ export function render({ bankConnected = false, feeBps = DEFAULT_FEE_BPS, apiBas
       <div data-bank>${bankHTML(bankConnected)}</div>
     </section>
     <div class="card">
+      <input type="hidden" name="idempotency_key" value="" aria-label="Gift page reference">
       <button class="btn btn-accent btn-block" type="submit">Create gift page</button>
-      <p class="hint">Demo: opens the example page for ${esc(giftPage.child)}.</p>
+      <p class="hint" data-start-status role="status">Demo: opens the example page for ${esc(giftPage.child)}.</p>
     </div>
   </aside>
 </form>`;

@@ -12,5 +12,10 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "@fintekkers/ledger-models": "^1.1.142",
+    "@grpc/grpc-js": "^1.14.7",
+    "google-protobuf": "^4.0.3"
   }
 }

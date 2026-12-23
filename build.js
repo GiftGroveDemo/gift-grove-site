@@ -24,7 +24,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // The browser modules. They are copied flat next to public/app.js, which
 // imports them as ./summary.js, ./live.js and so on: keep this layout flat
 // (src/ itself is flat for the same reason). The link test checks every import.
-const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'regions.js', 'summary.js'];
+const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'money.js', 'regions.js', 'summary.js'];
 
 // Empty (no API), an https origin, or plain http for local development only.
 // An https page could not call any other http API (mixed content).

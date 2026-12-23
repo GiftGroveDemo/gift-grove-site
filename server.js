@@ -1,20 +1,28 @@
-// The Gift grove API: JSON only, for the static site on GitHub Pages. No
-// dependencies and no external calls. Paid test gifts are kept in the API's
-// own store (src/store.js), nothing else. The pages themselves are built into
-// docs/ by build.js.
+// The Gift grove API: JSON only, for the static site on GitHub Pages. Paid
+// test gifts are kept in the API's own store (src/store.js) and booked into
+// FinTekkers by the booking worker (src/handlers/), the API's only external
+// calls. The pages themselves are built into docs/ by build.js.
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import { giftPage, giftList } from './src/data.js';
+import { giftPage, giftList, gifts as seedGifts } from './src/data.js';
 import { quote } from './src/fees.js';
-import { loadFeeBps } from './src/config.js';
+import { loadFeeBps, loadTbilCloses, closesMap, isIsoDate } from './src/config.js';
 import { createStore } from './src/store.js';
 import { createBus, PAYMENT_SUCCEEDED } from './src/events.js';
 import { charge, TEST_CARDS } from './src/mockPayments.js';
 import { register as registerSavePayment } from './src/handlers/savePayment.js';
+import { register as registerQueueBookings } from './src/handlers/queueBookings.js';
+import { createWorker } from './src/handlers/bookingWorker.js';
+import { createFintekkersClient } from './src/handlers/fintekkersClient.js';
+import {
+  portfolioJobs, portfolioName, portfolioUuid, balancesOf, REVENUE_PORTFOLIO, USD, TBIL,
+} from './src/handlers/ledgerSteps.js';
+import { scaled, valueCents, UNIT_PLACES } from './src/money.js';
 import { pillCents, MAX_NAME, MAX_MESSAGE } from './src/pages/give.js';
+import { OCCASIONS, MAX_WHO } from './src/pages/start.js';
 import { parseOrigins, isAllowedOrigin, corsHeaders } from './src/cors.js';
 import { createLimiter, clientKey } from './src/rateLimit.js';
 
@@ -34,6 +42,9 @@ const HEADERS = {
 };
 
 const fail = (status, error, message, headers) => ({ status, body: { error, message }, headers });
+const UNAVAILABLE_BALANCES = 'Booked balances are unavailable right now.';
+const MIN_GOAL_CENTS = 2500;
+const MAX_GOAL_CENTS = 10000000;
 
 // What GET /api/payments/:id and POST /api/payments return: never the
 // payment reference, the message or anything about the card but its last 4.
@@ -78,28 +89,29 @@ function getPayment(url, req, ctx, id) {
   return { status: 200, body: { payment: publicPayment(p) } };
 }
 
-// Pay: the mock test-mode checkout. The rate limit comes first, so a limited
-// request is never read or charged. Everything after the body is read runs
-// synchronously, so two requests with the same key cannot both pass the
-// duplicate check. The card number is never stored, logged or echoed.
-async function postPayment(url, req, ctx) {
+// The checks every JSON POST runs, in this order: the rate limit first, so a
+// limited request is never read; then origin, JSON type, size and parsing.
+// Resolves to { body } (a plain object) or { error } (a response).
+async function readJSONPost(req, ctx, words) {
   const limit = ctx.limiter.hit(clientKey(req, ctx.trustProxy));
   if (!limit.ok) {
     req.resume();
-    return fail(429, 'rate_limited', 'Too many payments from here. Please wait a minute and try again.', {
-      'Retry-After': String(limit.retryAfterS),
-    });
+    return {
+      error: fail(429, 'rate_limited', `Too many ${words.plural} from here. Please wait a minute and try again.`, {
+        'Retry-After': String(limit.retryAfterS),
+      }),
+    };
   }
   if (req.headers.origin !== undefined && !isAllowedOrigin(req.headers.origin, ctx.allowedOrigins)) {
     req.resume();
-    return fail(403, 'origin_not_allowed', 'This site may not send payments.');
+    return { error: fail(403, 'origin_not_allowed', `This site may not send ${words.plural}.`) };
   }
   if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
     req.resume();
-    return fail(415, 'json_required', 'Payments are sent as JSON.');
+    return { error: fail(415, 'json_required', `${words.title} are sent as JSON.`) };
   }
   const raw = await readBody(req);
-  if (raw === null) return fail(413, 'too_large', 'That form was too large to send.');
+  if (raw === null) return { error: fail(413, 'too_large', 'That form was too large to send.') };
   let body;
   try {
     body = JSON.parse(raw);
@@ -107,8 +119,18 @@ async function postPayment(url, req, ctx) {
     body = null;
   }
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    return fail(400, 'invalid_json', 'That payment could not be read.');
+    return { error: fail(400, 'invalid_json', `That ${words.one} could not be read.`) };
   }
+  return { body };
+}
+
+// Pay: the mock test-mode checkout. Everything after the body is read runs
+// synchronously, so two requests with the same key cannot both pass the
+// duplicate check. The card number is never stored, logged or echoed.
+async function postPayment(url, req, ctx) {
+  const read = await readJSONPost(req, ctx, { one: 'payment', plural: 'payments', title: 'Payments' });
+  if (read.error) return read.error;
+  const { body } = read;
   const field = (name) => (Object.hasOwn(body, name) ? body[name] : undefined);
   const amount = field('amount');
   const amountCents = pillCents(typeof amount === 'number' ? String(amount) : amount);
@@ -161,12 +183,140 @@ async function postPayment(url, req, ctx) {
   return { status: 201, body: { payment: publicPayment(record) } };
 }
 
+// "Leo" + "2027-03-02" -> "leo-2027-03".
+function pageSlug(who, date) {
+  const name = who.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
+  return name ? `${name}-${date.slice(0, 7)}` : null;
+}
+
+// Start: create a gift page and queue its one FinTekkers portfolio. A repeat
+// of the same idempotencyKey gives the same page back (200), never a second one.
+// Created pages cannot take payments yet: Give and the checkout are the demo page's.
+async function postPage(url, req, ctx) {
+  const read = await readJSONPost(req, ctx, { one: 'gift page', plural: 'gift pages', title: 'Gift pages' });
+  if (read.error) return read.error;
+  const field = (name) => (Object.hasOwn(read.body, name) ? read.body[name] : undefined);
+  const who = typeof field('who') === 'string' ? field('who').trim() : '';
+  const fields = {
+    who,
+    occasion: field('occasion'),
+    date: field('date'),
+    goalCents: field('goalCents'),
+    payoutDate: field('payoutDate'),
+  };
+  const key = field('idempotencyKey');
+  const slug = who.length <= MAX_WHO && isIsoDate(fields.date) ? pageSlug(who, fields.date) : null;
+  if (!slug || !OCCASIONS.includes(fields.occasion) || !isIsoDate(fields.payoutDate) || fields.payoutDate <= fields.date ||
+      !Number.isSafeInteger(fields.goalCents) || fields.goalCents < MIN_GOAL_CENTS || fields.goalCents > MAX_GOAL_CENTS) {
+    return fail(400, 'invalid_page', 'Please give a name, an occasion, a date, a goal of $25 or more and a later payout date.');
+  }
+  if (typeof key !== 'string' || !KEY_RE.test(key)) return fail(400, 'invalid_key', 'That gift page reference is not valid.');
+
+  const prior = ctx.store.findPageByKey(key);
+  if (prior) {
+    if (Object.keys(fields).some((k) => prior[k] !== fields[k])) {
+      return fail(409, 'key_reused', 'This gift page was already created with other details. Open Start again to make a new one.');
+    }
+    return { status: 200, body: { page: publicPage(prior, ctx) } };
+  }
+  if (slug === giftPage.slug || ctx.store.findPage(slug)) {
+    return fail(409, 'slug_taken', 'There is already a gift page for that name and month.');
+  }
+  const page = {
+    slug,
+    title: `${who}: ${fields.occasion}`,
+    child: who,
+    ...fields,
+    sweepDate: fields.date,
+    portfolioSlug: slug,
+    idempotencyKey: key,
+    createdAt: new Date().toISOString(),
+  };
+  ctx.store.addPage(page);
+  ctx.store.addBookings(portfolioJobs(page));
+  return { status: 201, body: { page: publicPage(page, ctx) } };
+}
+
+function publicPage(page, ctx) {
+  const job = ctx.store.findBooking(`page:${page.slug}:portfolio`);
+  return { slug: page.slug, title: page.title, portfolio: portfolioName(page), booking: job?.status ?? 'pending' };
+}
+
+// The latest real TBIL close on or before date, or null.
+function latestClose(closes, date) {
+  let best = null;
+  for (const c of closes.values()) if (c.date <= date && (!best || c.date > best.date)) best = c;
+  return best;
+}
+
+async function readBalances(ctx, page) {
+  const client = ctx.ledger;
+  const pending = ctx.store.listBookings({ pageSlug: page.slug }).filter((b) => b.status !== 'done').length;
+  const name = portfolioName(page);
+  const uuid = portfolioUuid(name);
+  if (!(await client.findPortfolio(uuid))) return { booked: false, pending };
+  const [usd, tbil] = await Promise.all([client.findSecurity(USD), client.findSecurity(TBIL)]);
+  if (!usd || !tbil) throw Object.assign(new Error('USD or TBIL is missing'), { code: 'NOT_FOUND' });
+  const refs = { usdUuid: usd.uuid, tbilUuid: tbil.uuid };
+  const revenueUuid = portfolioUuid(REVENUE_PORTFOLIO);
+  const revenueFound = await client.findPortfolio(revenueUuid);
+  const p = balancesOf(await client.listTransactions(uuid), refs);
+  const r = balancesOf(revenueFound ? await client.listTransactions(revenueUuid) : [], refs);
+  const close = latestClose(ctx.closes, ctx.today());
+  const units = scaled(p.tbilUnits, UNIT_PLACES);
+  const tbilValueCents = units === 0n ? 0 : close ? valueCents(units, close.close) : null;
+  return {
+    booked: true,
+    page: {
+      slug: page.slug,
+      portfolio: name,
+      giftedCents: p.depositCents,
+      cashCents: p.cashCents,
+      tbilUnits: p.tbilUnits,
+      tbilValueCents,
+      totalCents: tbilValueCents === null ? null : p.cashCents + tbilValueCents,
+      paidOutCents: p.paidOutCents,
+    },
+    revenue: {
+      portfolio: REVENUE_PORTFOLIO,
+      feeCents: r.feeCents,
+      interestCents: r.interestCents,
+      totalCents: r.cashCents,
+    },
+    close: close ? { date: close.date, close: close.close } : null,
+    pending,
+  };
+}
+
+// The page's and revenue's balances, as read back from FinTekkers: never
+// totals worked out from the store. 503 with a fixed message when bookings are
+// off or FinTekkers cannot be read; the upstream error is never sent.
+async function getBalances(url, req, ctx) {
+  const slug = url.searchParams.get('page') ?? giftPage.slug;
+  const page = ctx.pageFor(slug);
+  if (!page) return fail(404, 'not_found', 'We could not find that gift page.');
+  if (!ctx.ledger) return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
+  const cached = ctx.balancesCache.get(slug);
+  if (cached && ctx.now() < cached.until) return { status: 200, body: cached.body };
+  try {
+    const body = await readBalances(ctx, page);
+    if (ctx.balancesCacheMs > 0) ctx.balancesCache.set(slug, { body, until: ctx.now() + ctx.balancesCacheMs });
+    return { status: 200, body };
+  } catch (err) {
+    console.error(`Balances read-back failed: ${err.code ?? 'error'}`);
+    return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
+  }
+}
+
 // Routes: path -> { METHOD: handler }. A handler takes (url, req, ctx, ...params)
 // and returns { status, body, headers? }.
 const ROUTES = {
   '/api/quote': { GET: getQuote },
   '/api/gifts': { GET: getGifts },
   '/api/payments': { POST: postPayment },
+  '/api/pages': { POST: postPage },
+  '/api/balances': { GET: getBalances },
 };
 
 function route(pathname) {
@@ -225,6 +375,10 @@ async function handle(req, res, ctx) {
 
 // Options are for tests: a temp store file, a fee config file, a bus to spy
 // on, the allowed origins, whether X-Forwarded-For is trusted and a clock.
+// Bookings: fintekkers is a client (tests pass one for their mock broker) or
+// null for bookings off; left out, the client is made from the tenant secret
+// (none without the key, or with GIFTGROVE_BOOKINGS=0). tbilCloses,
+// today and balancesCacheMs let tests drive the sweep and payout dates.
 export function createServer({
   storeFile = process.env.GIFTGROVE_STORE || DEFAULT_STORE_FILE,
   feeConfigFile,
@@ -232,24 +386,60 @@ export function createServer({
   allowedOrigins = parseOrigins(process.env.ALLOWED_ORIGIN),
   trustProxy = process.env.TRUST_PROXY === '1',
   now = Date.now,
+  fintekkers,
+  bookingIntervalMs = 10000,
+  tbilCloses,
+  today = () => new Date().toISOString().slice(0, 10),
+  balancesCacheMs = 15000,
 } = {}) {
+  const ownClient = fintekkers === undefined;
+  const ledger = ownClient ? (process.env.GIFTGROVE_BOOKINGS === '0' ? null : createFintekkersClient()) : fintekkers;
+  const store = createStore(storeFile);
+  const pageFor = (slug) => (slug === giftPage.slug ? giftPage : store.findPage(slug) ?? null);
   const ctx = {
-    store: createStore(storeFile),
+    store,
     bus,
     feeBps: loadFeeBps(feeConfigFile),
     allowedOrigins,
     trustProxy,
     limiter: createLimiter({ now }),
+    ledger,
+    pageFor,
+    closes: tbilCloses ? closesMap(tbilCloses) : loadTbilCloses(),
+    today,
+    now,
+    balancesCacheMs,
+    balancesCache: new Map(),
   };
-  // Saving comes first, before any other payment.succeeded listener.
-  registerSavePayment(bus, ctx.store);
-  return http.createServer((req, res) => {
+  // Saving comes first, before any other payment.succeeded listener; the
+  // booking jobs are queued after it.
+  registerSavePayment(bus, store);
+  registerQueueBookings(bus, store, { pageFor });
+  const worker = createWorker({
+    store,
+    client: ledger,
+    closes: ctx.closes,
+    pages: () => [giftPage, ...store.listPages()],
+    seed: { page: giftPage, gifts: seedGifts },
+    pageFor,
+    now,
+    today,
+    intervalMs: bookingIntervalMs,
+  });
+  worker.start();
+  const server = http.createServer((req, res) => {
     handle(req, res, ctx).catch((err) => {
       console.error('Request failed:', err.message);
       if (!res.headersSent) send(req, res, 500, null, { error: 'server_error' });
       else res.end();
     });
   });
+  server.bookings = { enabled: worker.enabled, drain: worker.drain };
+  server.on('close', () => {
+    worker.stop();
+    if (ownClient && ledger) ledger.close();
+  });
+  return server;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

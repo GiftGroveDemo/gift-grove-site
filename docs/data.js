@@ -43,18 +43,22 @@ export const gifts = [
 
 // The one gift list: the seed gifts, then each stored payment credited at the
 // full gift amount (card processing and the fee are never subtracted).
+// Each paid gift carries its fee for feeRevenue(); publicGift() drops it.
+export const paidGift = (p) => ({
+  name: p.guestName || 'A guest',
+  amountCents: p.giftCents,
+  message: p.message,
+  processingCents: p.processingCents,
+  feeCents: p.feeCents,
+});
+
 export function giftList(payments = []) {
-  return [
-    ...gifts,
-    ...payments.map((p) => ({
-      name: p.guestName || 'A guest',
-      amountCents: p.giftCents,
-      message: p.message,
-      processingCents: p.processingCents,
-      feeCents: p.feeCents,
-    })),
-  ];
+  return [...gifts, ...payments.map(paidGift)];
 }
+
+// What a public answer may say about a gift: never its fee or card processing,
+// so fee revenue cannot be added up from them.
+export const publicGift = (g) => ({ name: g.name, amountCents: g.amountCents, message: g.message });
 
 export function summary(list = gifts) {
   const givenCents = list.reduce((sum, g) => sum + g.amountCents, 0);

@@ -10,12 +10,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { startServer, buildSite, readTree, text, elements, attr } from './helpers.js';
 import { startBroker, TEST_KEY } from './mockBroker.js';
+import { startGoogle, signInAs, bearerHeaders } from './mockGoogle.js';
 import { createServer } from '../server.js';
 import { PAYMENT_SUCCEEDED } from '../src/events.js';
 import { createFintekkersClient, LedgerError } from '../src/handlers/fintekkersClient.js';
 import { uuid5, portfolioUuid, toTransaction, REVENUE_PORTFOLIO, USD } from '../src/handlers/ledgerSteps.js';
 import { renderBalances, loadBalances, createPage, startFields } from '../src/live.js';
-import { startStatusHTML } from '../src/regions.js';
+import { startStatusHTML, bookedRevenueHTML } from '../src/regions.js';
 
 const PAGE = 'campaign/demo-gift-2026-11';
 const SUCCESS = '4242 4242 4242 4242';
@@ -44,9 +45,20 @@ function pay(base, { amount = '100', name = 'Ana', message = 'Happy birthday!', 
   return fetch(`${base}/api/payments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
 }
 
-function postPage(base, over = {}) {
+// POST /api/pages as the organiser whose session token is given (GGS-18).
+function postPage(base, over = {}, token = '') {
   const body = { who: 'Leo', occasion: 'Birthday', date: '2027-03-02', goalCents: 50000, payoutDate: '2027-04-01', idempotencyKey: randomUUID(), ...over };
-  return fetch(`${base}/api/pages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const auth = token ? bearerHeaders(token) : {};
+  return fetch(`${base}/api/pages`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth }, body: JSON.stringify(body) });
+}
+
+// The "Gift grove revenue" balances, as an admin reads them from GET /api/admin/fees.
+const ADMIN = { sub: '3000000000000000000003', email: 'admin@example.com', name: 'Admin' };
+async function adminLedger(base, google) {
+  const { token } = await signInAs(base, google, ADMIN);
+  const res = await fetch(`${base}/api/admin/fees`, { headers: bearerHeaders(token) });
+  assert.equal(res.status, 200);
+  return (await res.json()).ledger;
 }
 
 const bookings = (file) => JSON.parse(readFileSync(file, 'utf8')).bookings;
@@ -63,8 +75,8 @@ const closedPort = async () => {
   return port;
 };
 
-// Stand-ins for the two balance regions app.js fills.
-const stubRegions = () => ({ holdings: { innerHTML: '' }, 'booked-revenue': { innerHTML: '' } });
+// A stand-in for the holdings region app.js fills.
+const stubRegions = () => ({ holdings: { innerHTML: '' } });
 
 test('M1: Ana pays $100 through the checkout; exactly one 100.00 deposit "Gift from Ana" to the page and one 5.00 fee to revenue, nothing for processing', async () => {
   const broker = await startBroker();
@@ -185,26 +197,28 @@ test('M2: each created page gets exactly one portfolio, also on a retry or a res
   const broker = await startBroker();
   const client = broker.client();
   const store = tempStore();
-  const api = await startServer({ storeFile: store.file, fintekkers: client, tbilCloses: CLOSES, today: () => '2026-11-23' });
+  const google = await startGoogle();
+  const api = await startServer({ storeFile: store.file, fintekkers: client, tbilCloses: CLOSES, today: () => '2026-11-23', google });
   let api2;
   try {
+    const { token } = await signInAs(api.base, google);
     const keyA = randomUUID();
-    const a = await postPage(api.base, { idempotencyKey: keyA });
+    const a = await postPage(api.base, { idempotencyKey: keyA }, token);
     assert.equal(a.status, 201);
     assert.deepEqual((await a.json()).page, { slug: 'leo-2027-03', title: 'Leo: Birthday', portfolio: 'campaign/leo-2027-03', booking: 'pending' });
-    const b = await postPage(api.base, { who: 'Zoë', occasion: 'New baby', date: '2027-05-10', payoutDate: '2027-06-01' });
+    const b = await postPage(api.base, { who: 'Zoë', occasion: 'New baby', date: '2027-05-10', payoutDate: '2027-06-01' }, token);
     assert.equal(b.status, 201);
     assert.equal((await b.json()).page.portfolio, 'campaign/zoe-2027-05');
 
-    const again = await postPage(api.base, { idempotencyKey: keyA });
+    const again = await postPage(api.base, { idempotencyKey: keyA }, token);
     assert.equal(again.status, 200);
     assert.equal((await again.json()).page.slug, 'leo-2027-03');
-    const taken = await postPage(api.base);
+    const taken = await postPage(api.base, {}, token);
     assert.equal(taken.status, 409);
     assert.equal((await taken.json()).error, 'slug_taken');
-    assert.equal((await postPage(api.base, { idempotencyKey: keyA, goalCents: 60000 })).status, 409);
+    assert.equal((await postPage(api.base, { idempotencyKey: keyA, goalCents: 60000 }, token)).status, 409);
     // "Demo Gift" in Nov 2026 would reuse the demo page's portfolio, campaign/demo-gift-2026-11.
-    const demo = await postPage(api.base, { who: 'Demo Gift', date: '2026-11-20', payoutDate: '2026-12-20' });
+    const demo = await postPage(api.base, { who: 'Demo Gift', date: '2026-11-20', payoutDate: '2026-12-20' }, token);
     assert.equal(demo.status, 409);
     assert.equal((await demo.json()).error, 'slug_taken');
     assert.equal(bookings(store.file).some((b) => b.key === 'page:demo-gift-2026-11:portfolio'), false);
@@ -233,13 +247,16 @@ test('M2: each created page gets exactly one portfolio, also on a retry or a res
   } finally {
     await api2?.close();
     await broker.stop();
+    await google.stop();
     store.remove();
   }
 });
 
 test('POST /api/pages refuses bad pages, bad keys and non-JSON', async () => {
-  const api = await startServer();
+  const google = await startGoogle();
+  const api = await startServer({ google });
   try {
+    const { token } = await signInAs(api.base, google);
     const cases = [
       [{ who: '' }, 400, 'invalid_page'],
       [{ who: 'x'.repeat(61) }, 400, 'invalid_page'],
@@ -250,7 +267,7 @@ test('POST /api/pages refuses bad pages, bad keys and non-JSON', async () => {
       [{ idempotencyKey: 'short' }, 400, 'invalid_key'],
     ];
     for (const [over, status, error] of cases) {
-      const res = await postPage(api.base, over);
+      const res = await postPage(api.base, over, token);
       assert.equal(res.status, status, JSON.stringify(over));
       assert.equal((await res.json()).error, error, JSON.stringify(over));
     }
@@ -258,6 +275,7 @@ test('POST /api/pages refuses bad pages, bad keys and non-JSON', async () => {
     assert.equal(res.status, 415);
   } finally {
     await api.close();
+    await google.stop();
   }
 });
 
@@ -294,7 +312,8 @@ test('M2: Start sends the form through createPage(); created, taken and offline 
 test('M3 + M4: the demo sweep buys 8.5324 TBIL at 49.81 for 425.00; the payout sells, moves 1.32 interest to revenue and pays out 425.00; read-back follows', async () => {
   const broker = await startBroker();
   let day = '2026-11-23';
-  const api = await startServer({ fintekkers: broker.client(), tbilCloses: CLOSES, today: () => day });
+  const google = await startGoogle();
+  const api = await startServer({ fintekkers: broker.client(), tbilCloses: CLOSES, today: () => day, google, adminEmails: [ADMIN.email] });
   try {
     await api.drain();
     assert.ok(!broker.created().some((t) => t.type === 'BUY'), 'no buy before the sweep date');
@@ -316,7 +335,7 @@ test('M3 + M4: the demo sweep buys 8.5324 TBIL at 49.81 for 425.00; the payout s
     // Read-back after the sweep: the cash leg is counted once, so cash is about 0.
     const swept = await (await fetch(`${api.base}/api/balances`)).json();
     assert.deepEqual([swept.page.cashCents, swept.page.tbilUnits, swept.page.giftedCents], [0, '8.5324', 42500]);
-    assert.equal(swept.revenue.totalCents, 2125);
+    assert.equal((await adminLedger(api.base, google)).revenue.totalCents, 2125);
 
     const sent = broker.received.length;
     day = '2026-12-24';
@@ -341,10 +360,12 @@ test('M3 + M4: the demo sweep buys 8.5324 TBIL at 49.81 for 425.00; the payout s
 
     const paid = await (await fetch(`${api.base}/api/balances`)).json();
     assert.deepEqual([paid.page.tbilUnits, paid.page.cashCents, paid.page.paidOutCents], ['0.0000', 0, 42500]);
-    assert.deepEqual([paid.revenue.feeCents, paid.revenue.interestCents, paid.revenue.totalCents], [2125, 132, 2125 + 132]);
+    const revenue = (await adminLedger(api.base, google)).revenue;
+    assert.deepEqual([revenue.feeCents, revenue.interestCents, revenue.totalCents], [2125, 132, 2125 + 132]);
   } finally {
     await api.close();
     await broker.stop();
+    await google.stop();
   }
 });
 
@@ -446,18 +467,22 @@ test('M4: the dashboard and Fee revenue show what FinTekkers reads back, never t
   const broker = await startBroker();
   broker.seed(PAGE, [{ type: 'DEPOSIT', quantity: '123.45', tradeName: 'Gift from Seed' }]);
   broker.seed(REVENUE_PORTFOLIO, [{ type: 'DEPOSIT', quantity: '6.17', tradeName: 'Gift grove fee' }]);
-  const api = await startServer({ fintekkers: broker.client(), tbilCloses: CLOSES, today: () => '2026-11-23' });
+  const google = await startGoogle();
+  const api = await startServer({ fintekkers: broker.client(), tbilCloses: CLOSES, today: () => '2026-11-23', google, adminEmails: [ADMIN.email] });
   try {
     const body = await (await fetch(`${api.base}/api/balances`)).json();
     assert.equal(body.booked, true);
-    assert.deepEqual([body.page.giftedCents, body.page.cashCents, body.page.totalCents, body.revenue.feeCents], [12345, 12345, 12345, 617]);
+    assert.deepEqual([body.page.giftedCents, body.page.cashCents, body.page.totalCents], [12345, 12345, 12345]);
+    const ledger = await adminLedger(api.base, google);
+    assert.equal(ledger.revenue.feeCents, 617);
 
     const regions = stubRegions();
     await renderBalances(regions, api.base);
     assert.ok(text(regions.holdings.innerHTML).includes('Total $123.45'), regions.holdings.innerHTML);
     assert.ok(!regions.holdings.innerHTML.includes('425.00'), 'not the seed gifts the site knows');
-    assert.ok(text(regions['booked-revenue'].innerHTML).includes('Fees booked $6.17'));
-    assert.ok(!regions['booked-revenue'].innerHTML.includes('21.25'), 'not the fees the site works out');
+    const revenue = bookedRevenueHTML(ledger);
+    assert.ok(text(revenue).includes('Fees booked $6.17'));
+    assert.ok(!revenue.includes('21.25'), 'not the fees the site works out');
 
     // A payment the worker has not booked yet does not show up as booked.
     assert.equal((await pay(api.base)).status, 201);
@@ -468,18 +493,21 @@ test('M4: the dashboard and Fee revenue show what FinTekkers reads back, never t
   } finally {
     await api.close();
     await broker.stop();
+    await google.stop();
   }
 });
 
 test('M4: not booked yet, bookings off and an unreachable API each say so', async () => {
   const broker = await startBroker();
-  const api = await startServer({ fintekkers: broker.client(), tbilCloses: CLOSES });
-  const off = await startServer();
+  const google = await startGoogle();
+  const api = await startServer({ fintekkers: broker.client(), tbilCloses: CLOSES, google, adminEmails: [ADMIN.email] });
+  const off = await startServer({ google, adminEmails: [ADMIN.email] });
   try {
     const empty = stubRegions();
     await renderBalances(empty, api.base);
     assert.equal(text(empty.holdings.innerHTML).startsWith('Not yet booked in FinTekkers.'), true, empty.holdings.innerHTML);
-    assert.equal(text(empty['booked-revenue'].innerHTML).startsWith('Not yet booked in FinTekkers.'), true);
+    assert.equal(text(bookedRevenueHTML(await adminLedger(api.base, google))).startsWith('Not yet booked in FinTekkers.'), true);
+    assert.equal(text(bookedRevenueHTML(await adminLedger(off.base, google))), 'Booked balances are unavailable right now.', 'bookings off');
 
     const res = await fetch(`${off.base}/api/balances`);
     assert.equal(res.status, 503);
@@ -491,7 +519,6 @@ test('M4: not booked yet, bookings off and an unreachable API each say so', asyn
     const down = stubRegions();
     await renderBalances(down, `http://127.0.0.1:${await closedPort()}`);
     assert.equal(text(down.holdings.innerHTML), 'Booked balances are unavailable right now.');
-    assert.equal(text(down['booked-revenue'].innerHTML), 'Booked balances are unavailable right now.');
     assert.equal((await fetch(`${api.base}/api/balances?page=nope`)).status, 404);
     let calls = 0;
     assert.equal(await loadBalances('', 'maya-turns-8', async () => { calls += 1; }), null);
@@ -500,6 +527,7 @@ test('M4: not booked yet, bookings off and an unreachable API each say so', asyn
     await api.close();
     await off.close();
     await broker.stop();
+    await google.stop();
   }
 });
 

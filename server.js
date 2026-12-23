@@ -1,13 +1,14 @@
 // The Gift grove API: JSON only, for the static site on GitHub Pages. Paid
 // test gifts are kept in the API's own store (src/store.js) and booked into
-// FinTekkers by the booking worker (src/handlers/), the API's only external
-// calls. The pages themselves are built into docs/ by build.js.
+// FinTekkers by the booking worker (src/handlers/). Organisers sign in with a
+// Google ID token (src/auth.js), whose key set is the API's one other outside
+// call. The pages themselves are built into docs/ by build.js.
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import { giftPage, giftList, gifts as seedGifts } from './src/data.js';
+import { giftPage, giftList, paidGift, publicGift, feeRevenue, gifts as seedGifts } from './src/data.js';
 import { quote } from './src/fees.js';
 import { loadFeeBps, loadTbilCloses, closesMap, isIsoDate } from './src/config.js';
 import { createStore } from './src/store.js';
@@ -25,12 +26,17 @@ import { pillCents, MAX_NAME, MAX_MESSAGE } from './src/pages/give.js';
 import { OCCASIONS, MAX_WHO } from './src/pages/start.js';
 import { parseOrigins, isAllowedOrigin, corsHeaders } from './src/cors.js';
 import { createLimiter, clientKey } from './src/rateLimit.js';
+import {
+  createVerifier, parseAdminEmails, newSessionToken, hashToken, bearer, AuthError, GOOGLE_KEYS_URL, SESSION_MS,
+} from './src/auth.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 8 * 1024;
 const DEFAULT_STORE_FILE = path.join(ROOT, 'data', 'store.json');
 const KEY_RE = /^[A-Za-z0-9-]{8,64}$/;
 const PAYMENT_PATH_RE = /^\/api\/payments\/([A-Za-z0-9_-]{1,80})$/;
+const PAGE_PATH_RE = /^\/api\/pages\/([a-z0-9-]{1,48})$/;
+const DASHBOARD_PATH_RE = /^\/api\/pages\/([a-z0-9-]{1,48})\/dashboard$/;
 
 const HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow',
@@ -43,6 +49,8 @@ const HEADERS = {
 
 const fail = (status, error, message, headers) => ({ status, body: { error, message }, headers });
 const UNAVAILABLE_BALANCES = 'Booked balances are unavailable right now.';
+const SIGNIN_REQUIRED = 'Please sign in with Google first.';
+const DASHBOARD_SIGNIN = 'Log in to see this dashboard.';
 const MIN_GOAL_CENTS = 2500;
 const MAX_GOAL_CENTS = 10000000;
 
@@ -75,11 +83,12 @@ function getQuote(url, req, ctx) {
   }
 }
 
-// The page's gifts: seed gifts plus the payments in this API's store.
+// The page's gifts: seed gifts plus the payments in this API's store. Public,
+// so never a gift's fee or card processing.
 function getGifts(url, req, ctx) {
   return {
     status: 200,
-    body: { pageId: giftPage.slug, feeBps: ctx.feeBps, gifts: giftList(ctx.store.listPayments(giftPage.slug)) },
+    body: { pageId: giftPage.slug, feeBps: ctx.feeBps, gifts: giftList(ctx.store.listPayments(giftPage.slug)).map(publicGift) },
   };
 }
 
@@ -92,8 +101,8 @@ function getPayment(url, req, ctx, id) {
 // The checks every JSON POST runs, in this order: the rate limit first, so a
 // limited request is never read; then origin, JSON type, size and parsing.
 // Resolves to { body } (a plain object) or { error } (a response).
-async function readJSONPost(req, ctx, words) {
-  const limit = ctx.limiter.hit(clientKey(req, ctx.trustProxy));
+async function readJSONPost(req, ctx, words, limiter = ctx.limiter) {
+  const limit = limiter.hit(clientKey(req, ctx.trustProxy));
   if (!limit.ok) {
     req.resume();
     return {
@@ -190,12 +199,16 @@ function pageSlug(who, date) {
   return name ? `${name}-${date.slice(0, 7)}` : null;
 }
 
-// Start: create a gift page and queue its one FinTekkers portfolio. A repeat
-// of the same idempotencyKey gives the same page back (200), never a second one.
+// Start: a signed-in organiser creates a gift page, which belongs to them, and
+// queues its one FinTekkers portfolio. The owner is the session's Google sub,
+// never anything in the body. A repeat of the same idempotencyKey by the same
+// owner gives the same page back (200), never a second one.
 // Created pages cannot take payments yet: Give and the checkout are the demo page's.
 async function postPage(url, req, ctx) {
   const read = await readJSONPost(req, ctx, { one: 'gift page', plural: 'gift pages', title: 'Gift pages' });
   if (read.error) return read.error;
+  const organiser = sessionOf(req, ctx);
+  if (!organiser) return fail(401, 'signin_required', SIGNIN_REQUIRED);
   const field = (name) => (Object.hasOwn(read.body, name) ? read.body[name] : undefined);
   const who = typeof field('who') === 'string' ? field('who').trim() : '';
   const fields = {
@@ -215,7 +228,7 @@ async function postPage(url, req, ctx) {
 
   const prior = ctx.store.findPageByKey(key);
   if (prior) {
-    if (Object.keys(fields).some((k) => prior[k] !== fields[k])) {
+    if (prior.ownerSub !== organiser.sub || Object.keys(fields).some((k) => prior[k] !== fields[k])) {
       return fail(409, 'key_reused', 'This gift page was already created with other details. Open Start again to make a new one.');
     }
     return { status: 200, body: { page: publicPage(prior, ctx) } };
@@ -233,6 +246,7 @@ async function postPage(url, req, ctx) {
     ...fields,
     sweepDate: fields.date,
     portfolioSlug: slug,
+    ownerSub: organiser.sub,
     idempotencyKey: key,
     createdAt: new Date().toISOString(),
   };
@@ -244,6 +258,117 @@ async function postPage(url, req, ctx) {
 function publicPage(page, ctx) {
   const job = ctx.store.findBooking(`page:${page.slug}:portfolio`);
   return { slug: page.slug, title: page.title, portfolio: portfolioName(page), booking: job?.status ?? 'pending' };
+}
+
+// --- Organiser sessions -----------------------------------------------------
+
+// The signed-in organiser for a request, from its Bearer token only:
+// { sub, email, name, tokenHash } or null (no token, an unknown one or an
+// expired one). Expired sessions are left for addSession() to clear.
+function sessionOf(req, ctx) {
+  const token = bearer(req);
+  if (!token) return null;
+  const s = ctx.store.findSession(hashToken(token));
+  if (!s || !(Date.parse(s.expiresAt) > ctx.now())) return null;
+  return { sub: s.sub, email: s.email, name: s.name, tokenHash: s.tokenHash };
+}
+
+// Worked out on every request from the verified email, so a change to
+// GIFTGROVE_ADMIN_EMAILS takes effect at once.
+const isAdmin = (organiser, ctx) => ctx.adminEmails.has(organiser.email.toLowerCase());
+const userOf = (organiser, ctx) => ({ email: organiser.email, name: organiser.name, admin: isAdmin(organiser, ctx) });
+
+// Sign in: the browser sends Google's ID token once; the API checks it and
+// gives back its own session token. Every refused token gets the same answer.
+async function postSession(url, req, ctx) {
+  const read = await readJSONPost(req, ctx, { one: 'sign-in', plural: 'sign-ins', title: 'Sign-ins' }, ctx.signinLimiter);
+  if (read.error) return read.error;
+  if (!ctx.verifier) return fail(503, 'signin_not_configured', 'Sign-in is not set up yet.');
+  let id;
+  try {
+    id = await ctx.verifier.verify(Object.hasOwn(read.body, 'credential') ? read.body.credential : undefined);
+  } catch (err) {
+    if (err instanceof AuthError && err.code === 'keys_unavailable') {
+      console.error('Sign-in failed: keys_unavailable');
+      return fail(503, 'signin_unavailable', 'Sign-in with Google is unavailable right now. Please try again.');
+    }
+    return fail(401, 'signin_refused', 'We could not sign you in with Google.');
+  }
+  const { token, tokenHash } = newSessionToken();
+  const t = ctx.now();
+  const expiresAt = new Date(t + SESSION_MS).toISOString();
+  ctx.store.addSession({
+    tokenHash, sub: id.sub, email: id.email, name: id.name, createdAt: new Date(t).toISOString(), expiresAt,
+  }, t);
+  return { status: 201, body: { token, expiresAt, user: userOf(id, ctx) } };
+}
+
+// Log out: the session ends on the API, not only in the browser.
+function deleteSession(url, req, ctx) {
+  req.resume();
+  const organiser = sessionOf(req, ctx);
+  if (!organiser) return fail(401, 'signin_required', SIGNIN_REQUIRED);
+  ctx.store.deleteSession(organiser.tokenHash);
+  return { status: 204 };
+}
+
+function getMe(url, req, ctx) {
+  const organiser = sessionOf(req, ctx);
+  if (!organiser) return fail(401, 'signin_required', SIGNIN_REQUIRED);
+  return { status: 200, body: { user: userOf(organiser, ctx) } };
+}
+
+// My gift pages: the organiser's own pages, newest first.
+function getMyPages(url, req, ctx) {
+  const organiser = sessionOf(req, ctx);
+  if (!organiser) return fail(401, 'signin_required', SIGNIN_REQUIRED);
+  const pages = ctx.store.listPagesBy(organiser.sub)
+    .map((p) => ({ ...publicPage(p, ctx), createdAt: p.createdAt }))
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  return { status: 200, body: { pages } };
+}
+
+// A gift page's public details: open to everyone, and never its owner.
+function getPublicPage(url, req, ctx, slug) {
+  const page = slug === giftPage.slug ? giftPage : ctx.store.findPage(slug);
+  if (!page) return fail(404, 'not_found', 'We could not find that gift page.');
+  return {
+    status: 200,
+    body: {
+      page: {
+        slug: page.slug,
+        title: page.title,
+        occasion: page.occasion,
+        date: page.date,
+        goalCents: page.goalCents,
+        payoutDate: page.payoutDate,
+        example: page === giftPage,
+      },
+    },
+  };
+}
+
+// A dashboard opens only for its page's owner. The demo page's is the one
+// exception, open to everyone, and it is checked first: a missing, stale or
+// made-up token never locks it. Then 401 before 404, so a logged-out caller
+// cannot probe which pages exist.
+function getDashboard(url, req, ctx, slug) {
+  const body = (page, payments, example) => ({
+    page: {
+      ...publicPage(page, ctx), goalCents: page.goalCents, payoutDate: page.payoutDate,
+    },
+    gifts: payments.map(publicGift),
+    example,
+  });
+  if (slug === giftPage.slug) {
+    return { status: 200, body: body(giftPage, giftList(ctx.store.listPayments(giftPage.slug)), true) };
+  }
+  const organiser = sessionOf(req, ctx);
+  if (!organiser) return fail(401, 'signin_required', DASHBOARD_SIGNIN);
+  const page = ctx.store.findPage(slug);
+  if (!page) return fail(404, 'not_found', 'We could not find that gift page.');
+  if (typeof page.ownerSub !== 'string' || page.ownerSub !== organiser.sub) return fail(403, 'not_owner', DASHBOARD_SIGNIN);
+  return { status: 200, body: body(page, ctx.store.listPayments(slug).map(paidGift), false) };
 }
 
 // The latest real TBIL close on or before date, or null.
@@ -330,16 +455,38 @@ function balancesView(ctx) {
   return c.inFlight.then(current);
 }
 
-// The demo page's and revenue's balances, as read back from FinTekkers: never
-// totals worked out from the store. 503 with a fixed message when bookings are
-// off or nothing could be read yet; the upstream error is never sent.
+// The demo page's balances, as read back from FinTekkers: never totals worked
+// out from the store, and never the revenue (that is GET /api/admin/fees).
+// 503 with a fixed message when bookings are off or nothing could be read yet;
+// the upstream error is never sent.
 async function getBalances(url, req, ctx) {
   const slug = url.searchParams.get('page') ?? giftPage.slug;
   if (slug !== giftPage.slug) return fail(404, 'not_found', 'We could not find that gift page.');
   if (!ctx.ledger) return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
   const view = await balancesView(ctx);
   if (view.status === 'unavailable') return fail(503, 'ledger_unavailable', UNAVAILABLE_BALANCES);
-  return { status: 200, body: { ...view.body, status: view.status, readAt: view.readAt } };
+  const { revenue, ...body } = view.body;
+  return { status: 200, body: { ...body, status: view.status, readAt: view.readAt } };
+}
+
+// Fee revenue, for admins only: verified emails listed in GIFTGROVE_ADMIN_EMAILS.
+// fees is worked out from the store's gifts; ledger is the "Gift grove revenue"
+// portfolio as read back from FinTekkers ({ booked, pending, revenue?, status,
+// readAt }), or null when it cannot be read.
+async function getAdminFees(url, req, ctx) {
+  const organiser = sessionOf(req, ctx);
+  if (!organiser) return fail(401, 'signin_required', SIGNIN_REQUIRED);
+  if (!isAdmin(organiser, ctx)) return fail(403, 'admins_only', 'Admins only.');
+  const fees = feeRevenue(giftList(ctx.store.listPayments(giftPage.slug)));
+  let ledger = null;
+  if (ctx.ledger) {
+    const view = await balancesView(ctx);
+    if (view.status !== 'unavailable') {
+      const { page, close, ...rest } = view.body;
+      ledger = { ...rest, status: view.status, readAt: view.readAt };
+    }
+  }
+  return { status: 200, body: { feeBps: ctx.feeBps, fees, ledger } };
 }
 
 // Routes: path -> { METHOD: handler }. A handler takes (url, req, ctx, ...params)
@@ -350,12 +497,26 @@ const ROUTES = {
   '/api/payments': { POST: postPayment },
   '/api/pages': { POST: postPage },
   '/api/balances': { GET: getBalances },
+  '/api/session': { POST: postSession, DELETE: deleteSession },
+  '/api/me': { GET: getMe },
+  '/api/my/pages': { GET: getMyPages },
+  '/api/admin/fees': { GET: getAdminFees },
 };
+
+// Routes with one path parameter: pattern -> { METHOD: handler }.
+const PARAM_ROUTES = [
+  [PAYMENT_PATH_RE, { GET: getPayment }],
+  [PAGE_PATH_RE, { GET: getPublicPage }],
+  [DASHBOARD_PATH_RE, { GET: getDashboard }],
+];
 
 function route(pathname) {
   if (Object.hasOwn(ROUTES, pathname)) return { methods: ROUTES[pathname], params: [] };
-  const m = PAYMENT_PATH_RE.exec(pathname);
-  return m ? { methods: { GET: getPayment }, params: [m[1]] } : null;
+  for (const [re, methods] of PARAM_ROUTES) {
+    const m = re.exec(pathname);
+    if (m) return { methods, params: [m[1]] };
+  }
+  return null;
 }
 
 // Resolves to the body text, or null when it is over MAX_BODY.
@@ -392,8 +553,8 @@ async function handle(req, res, ctx) {
     if (!cors) return send(req, res, 403, null, { error: 'origin_not_allowed' });
     return send(req, res, 204, {
       ...cors,
-      'Access-Control-Allow-Methods': 'GET, POST',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       'Access-Control-Max-Age': '600',
     });
   }
@@ -412,7 +573,9 @@ async function handle(req, res, ctx) {
 // null for bookings off; left out, the client is made from the tenant secret
 // (none without the key, or with GIFTGROVE_BOOKINGS=0). tbilCloses,
 // today, balancesCacheMs and balancesTimeoutMs let tests drive the sweep and
-// payout dates and the balances read-back.
+// payout dates and the balances read-back. Sign-in: googleClientId ('' = off,
+// sign-in answers 503), adminEmails (a Set), and googleKeysUrl and fetchFn so
+// tests serve their own key set.
 export function createServer({
   storeFile = process.env.GIFTGROVE_STORE || DEFAULT_STORE_FILE,
   feeConfigFile,
@@ -426,6 +589,10 @@ export function createServer({
   today = () => new Date().toISOString().slice(0, 10),
   balancesCacheMs = 30000,
   balancesTimeoutMs = 3000,
+  googleClientId = process.env.GIFTGROVE_GOOGLE_CLIENT_ID ?? '',
+  adminEmails = parseAdminEmails(process.env.GIFTGROVE_ADMIN_EMAILS ?? ''),
+  googleKeysUrl = GOOGLE_KEYS_URL,
+  fetchFn = fetch,
 } = {}) {
   const ownClient = fintekkers === undefined;
   const ledger = ownClient ? (process.env.GIFTGROVE_BOOKINGS === '0' ? null : createFintekkersClient()) : fintekkers;
@@ -438,6 +605,9 @@ export function createServer({
     allowedOrigins,
     trustProxy,
     limiter: createLimiter({ now }),
+    signinLimiter: createLimiter({ limit: 10, now }),
+    verifier: googleClientId ? createVerifier({ clientId: googleClientId, keysUrl: googleKeysUrl, now, fetchFn }) : null,
+    adminEmails,
     ledger,
     pageFor,
     closes: tbilCloses ? closesMap(tbilCloses) : loadTbilCloses(),

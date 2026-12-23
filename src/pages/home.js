@@ -1,4 +1,5 @@
-import { page, esc, site, formatDate } from '../layout.js';
+import { esc, site, formatDate } from '../layout.js';
+import { page } from '../shell.js';
 import { giftPage, gifts } from '../data.js';
 import { progressHTML, DEMO_LABEL } from '../regions.js';
 
@@ -9,7 +10,7 @@ const STEPS = [
   ['Gifts grow until payout', 'Gifts sit in a short-term Treasury fund until the payout date you choose.'],
 ];
 
-export function render({ gifts: list = gifts, apiBase = '' } = {}) {
+export function render({ gifts: list = gifts, apiBase = '', googleClientId = '' } = {}) {
   const steps = STEPS.map(
     ([title, text]) => `<li><h3>${esc(title)}</h3><p>${esc(text)}</p></li>`,
   ).join('\n');
@@ -40,5 +41,5 @@ export function render({ gifts: list = gifts, apiBase = '' } = {}) {
 ${steps}
   </ol>
 </section>`;
-  return page({ title: 'Home', active: 'home', body, apiBase });
+  return page({ title: 'Home', active: 'home', body, apiBase, googleClientId });
 }

@@ -15,16 +15,22 @@ export const SITE = '/gift-grove-site';
 // storeFile is given. Returns { base, close, storeFile, bus, drain }.
 // Bookings are off unless a fintekkers client (for test/mockBroker.js) is
 // given: a test never reads FINTEKKERS_API_KEY from the environment. The
-// worker never ticks by itself; tests call drain().
+// worker never ticks by itself; tests call drain(). Sign-in is off unless a
+// google mock (test/mockGoogle.js) is given, and the admins are only those in
+// adminEmails: a test never reads GIFTGROVE_GOOGLE_CLIENT_ID or
+// GIFTGROVE_ADMIN_EMAILS from the environment.
 export async function startServer({
   storeFile, feeConfigFile, bus = createBus(), allowedOrigins = [PAGES_ORIGIN], trustProxy = false, now,
-  fintekkers = null, tbilCloses, today, balancesCacheMs = 0, balancesTimeoutMs,
+  fintekkers = null, tbilCloses, today, balancesCacheMs = 0, balancesTimeoutMs, google = null, adminEmails = [],
 } = {}) {
   const dir = storeFile ? null : mkdtempSync(path.join(tmpdir(), 'giftgrove-'));
   const file = storeFile ?? path.join(dir, 'store.json');
   const server = createServer({
     storeFile: file, feeConfigFile, bus, allowedOrigins, trustProxy, now,
     fintekkers, bookingIntervalMs: 0, tbilCloses, today, balancesCacheMs, balancesTimeoutMs,
+    googleClientId: google ? google.clientId : '',
+    googleKeysUrl: google ? google.keysUrl : 'http://127.0.0.1:9/no-keys',
+    adminEmails: new Set(adminEmails.map((e) => e.toLowerCase())),
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
@@ -39,9 +45,10 @@ export async function startServer({
   };
 }
 
-// Builds the site into a temp dir with the given API base. Returns { dir, remove }.
-export async function buildSite(apiBase = '') {
-  const dir = await build({ outDir: mkdtempSync(path.join(tmpdir(), 'giftgrove-site-')), apiBase });
+// Builds the site into a temp dir with the given API base (and Google client
+// ID, '' = sign-in not set up). Returns { dir, remove }.
+export async function buildSite(apiBase = '', googleClientId = '') {
+  const dir = await build({ outDir: mkdtempSync(path.join(tmpdir(), 'giftgrove-site-')), apiBase, googleClientId });
   return { dir, remove: () => rmSync(dir, { recursive: true, force: true }) };
 }
 

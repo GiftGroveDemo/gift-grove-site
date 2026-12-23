@@ -1,16 +1,19 @@
-import { page, esc, site, formatDate } from '../layout.js';
+import { esc, site, formatDate } from '../layout.js';
+import { page } from '../shell.js';
 import { giftPage, gifts } from '../data.js';
-import { dashboardStatsHTML, giftRowsHTML, holdingsHTML, valueTodayHTML, DEMO_LABEL } from '../regions.js';
+import {
+  dashboardStatsHTML, giftRowsHTML, holdingsHTML, valueTodayHTML, signInNeededHTML, DEMO_LABEL,
+} from '../regions.js';
 
-// The holdings and Value today are only ever the balances read back from
-// FinTekkers through the API (public/app.js fills them in); the build has none
-// to show.
-export function render({ gifts: list = gifts, apiBase = '' } = {}) {
+// The example dashboard for the demo page, open to everyone. The holdings and
+// Value today are only ever the balances read back from FinTekkers through
+// the API (public/app.js fills them in); the build has none to show.
+export function render({ gifts: list = gifts, apiBase = '', googleClientId = '' } = {}) {
   const body = `
 <header class="page-head">
-  <p class="eyebrow">My gift page</p>
+  <p class="eyebrow">Example</p>
   <h1>${esc(giftPage.title)}</h1>
-  <p class="lede"><a class="text-link" href="${site(`/g/${giftPage.slug}/`)}">View the public page</a></p>
+  <p class="lede">Example dashboard: anyone can open it. <a class="text-link" href="${site(`/g/${giftPage.slug}/`)}">View the public page</a></p>
   ${DEMO_LABEL}
 </header>
 <section class="stats" aria-label="Totals">
@@ -35,5 +38,16 @@ export function render({ gifts: list = gifts, apiBase = '' } = {}) {
     </table>
   </div>
 </section>`;
-  return page({ title: 'My gift page', active: 'dashboard', body, apiBase });
+  return page({ title: 'Example dashboard', body, apiBase, googleClientId });
+}
+
+// An organiser's own dashboard, /dashboard/?page=<slug>. public/app.js fills
+// [data-owner-dashboard] from GET /api/pages/:slug/dashboard, which answers
+// only the page's owner; anyone else keeps "Log in to see this dashboard".
+export function renderOwner({ apiBase = '', googleClientId = '' } = {}) {
+  const body = `
+<div data-owner-dashboard>
+${signInNeededHTML()}
+</div>`;
+  return page({ title: 'Gift page dashboard', body, apiBase, googleClientId });
 }

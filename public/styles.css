@@ -182,6 +182,21 @@ a:hover { color: var(--forest); }
 }
 .nav-list a:hover { background: var(--moss); color: var(--cream); }
 .nav-list a[aria-current="page"] { background: var(--sage); color: var(--forest); }
+/* Sign in with Google / Log out, at the end of the nav. */
+.nav-auth {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  color: var(--cream);
+  font-size: 0.875rem;
+}
+.nav-auth .hint { margin: 0; color: var(--cream); opacity: 0.85; }
+.nav-auth .auth-who { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-auth .btn { min-height: 32px; padding: 4px 14px; border-color: var(--cream); color: var(--cream); font-size: 0.875rem; }
+.nav-auth .btn:hover { background: var(--moss); color: var(--cream); }
+.gis-button { min-height: 32px; }
 
 main.wrap {
   padding-top: 28px;
@@ -567,3 +582,17 @@ th .hint,
 .demo-data { justify-self: start; background: var(--sage); }
 div[data-region] { display: contents; }
 .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* My gift pages */
+.page-list {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.page-card h2 { margin-top: 0; }
+.page-card .actions { margin-bottom: 0; }
+@media (min-width: 640px) {
+  .page-list { grid-template-columns: repeat(2, 1fr); }
+}

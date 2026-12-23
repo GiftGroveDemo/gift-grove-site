@@ -15,7 +15,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const PAGES = [
   '/', '/start/', '/g/maya-turns-8/', '/g/maya-turns-8/give/', '/g/maya-turns-8/thanks/',
-  '/dashboard/maya-turns-8/', '/team/fees/', '/no-such-page',
+  '/dashboard/maya-turns-8/', '/my/', '/dashboard/', '/admin/fees/', '/no-such-page',
 ].map((p) => SITE + p);
 
 const FINTEKKERS = [/fintekkers\.org/i, /FINTEKKERS_API_KEY/];
@@ -31,9 +31,14 @@ const FORBIDDEN = [
 const FINTEKKERS_CLIENT = 'src/handlers/fintekkersClient.js';
 // The modules build.js copies into docs/ for the browser.
 const SHARED = ['data.js', 'fees.js', 'html.js', 'layout.js', 'live.js', 'money.js', 'regions.js', 'summary.js'];
-const ALLOWED_URLS = ['http://www.w3.org/2000/svg', 'http://localhost', 'http://127.0.0.1', 'https://giftgrovedemo.github.io'];
+// Google: the issuer and key set the API checks sign-in against, and the
+// Google Identity Services origins the pages may load.
+const ALLOWED_URLS = [
+  'http://www.w3.org/2000/svg', 'http://localhost', 'http://127.0.0.1', 'https://giftgrovedemo.github.io',
+  'https://accounts.google.com', 'https://www.googleapis.com/oauth2/v3/certs',
+];
 // The published site may not point at anyone's own machine (owner ruling).
-const DOCS_ALLOWED_URLS = ['http://www.w3.org/2000/svg', 'https://giftgrovedemo.github.io'];
+const DOCS_ALLOWED_URLS = ['http://www.w3.org/2000/svg', 'https://giftgrovedemo.github.io', 'https://accounts.google.com/gsi/'];
 
 // A URL found in docs/ is allowed if it starts with one of DOCS_ALLOWED_URLS,
 // or is exactly the hosted API origin from config/api.json (a CSP source may
@@ -201,6 +206,57 @@ test('browser modules never import the API handlers, and only the API reads the 
   assert.doesNotMatch(app, /handlers\//);
   const built = await readFile(path.join(ROOT, 'build.js'), 'utf8');
   assert.ok(built.includes(`const SHARED = ${JSON.stringify(SHARED).replace(/"/g, "'").replace(/,/g, ', ')};`), 'SHARED list matches build.js');
+});
+
+test('metric 5: /team/fees/ is gone (404), and no built page or file links to /admin/fees/', async () => {
+  const { res } = await get(srv.base, `${SITE}/team/fees/`);
+  assert.equal(res.status, 404);
+  assert.equal((await get(srv.base, `${SITE}/admin/fees/`)).res.status, 200, 'the unadvertised page is built');
+  for (const dir of [built.dir, path.join(ROOT, 'docs')]) {
+    const files = await textFiles(dir);
+    assert.ok(files.some((f) => f.endsWith(path.join('admin', 'fees', 'index.html'))));
+    for (const file of files) {
+      const src = await readFile(file, 'utf8');
+      // The API route /api/admin/fees may be named (by live.js); the page never is.
+      assert.doesNotMatch(src, /(?<!\/api)\/admin\/fees/, `${path.relative(dir, file)} names /admin/fees/`);
+      assert.ok(!src.includes('team/fees'), `${path.relative(dir, file)} names team/fees`);
+    }
+  }
+  for (const p of PAGES) {
+    const { html } = await get(srv.base, p);
+    assert.ok(!text(html).includes('Fee revenue') || p.endsWith('/admin/fees/'), `${p}: Fee revenue in the nav`);
+  }
+});
+
+test("guardrail 4: the built example dashboard is public and labelled Example", async () => {
+  const { res, html } = await get(srv.base, `${SITE}/dashboard/maya-turns-8/`);
+  assert.equal(res.status, 200);
+  assert.ok(text(html).includes('Example dashboard'), 'labelled as the example');
+  const my = (await get(srv.base, `${SITE}/my/`)).html;
+  assert.ok(internalLinks(my).links.includes(`${SITE}/dashboard/maya-turns-8/`), 'My gift pages lists the example');
+});
+
+test('guardrail 1: a build with GIFTGROVE_ADMIN_EMAILS set has no file holding it', async () => {
+  const sentinel = 'build-sentinel-admin@example.test';
+  const before = process.env.GIFTGROVE_ADMIN_EMAILS;
+  process.env.GIFTGROVE_ADMIN_EMAILS = sentinel;
+  let site;
+  try {
+    site = await buildSite('https://api.example', '123-abc.apps.googleusercontent.com');
+  } finally {
+    if (before === undefined) delete process.env.GIFTGROVE_ADMIN_EMAILS;
+    else process.env.GIFTGROVE_ADMIN_EMAILS = before;
+  }
+  try {
+    const files = await readdir(site.dir, { recursive: true, withFileTypes: true });
+    assert.ok(files.length > 20);
+    for (const f of files.filter((e) => e.isFile())) {
+      const body = await readFile(path.join(f.parentPath ?? f.path, f.name), 'latin1');
+      assert.ok(!body.includes(sentinel), f.name);
+    }
+  } finally {
+    site.remove();
+  }
 });
 
 test('header nav only links built pages', async () => {

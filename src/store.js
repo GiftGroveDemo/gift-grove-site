@@ -1,7 +1,7 @@
 // The app's own store: one JSON file on the server. Payments, the gift pages
-// created through the API and the FinTekkers booking jobs; the mock gift page
-// itself stays in src/data.js. Writes are synchronous (temp file, then rename)
-// so a checkout's find-then-save never interleaves with another.
+// created through the API, the FinTekkers booking jobs and organiser sessions;
+// the mock gift page itself stays in src/data.js. Writes are synchronous (temp
+// file, then rename) so a checkout's find-then-save never interleaves with another.
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
@@ -12,11 +12,13 @@ function load(file) {
   try {
     raw = readFileSync(file, 'utf8');
   } catch (err) {
-    if (err.code === 'ENOENT') return { payments: [], pages: [], bookings: [] };
+    if (err.code === 'ENOENT') return { payments: [], pages: [], bookings: [], sessions: [] };
     throw err;
   }
   const data = JSON.parse(raw);
-  return { ...data, payments: list(data.payments), pages: list(data.pages), bookings: list(data.bookings) };
+  return {
+    ...data, payments: list(data.payments), pages: list(data.pages), bookings: list(data.bookings), sessions: list(data.sessions),
+  };
 }
 
 export function createStore(file) {
@@ -42,6 +44,19 @@ export function createStore(file) {
     findPage: (slug) => data.pages.find((p) => p.slug === slug),
     findPageByKey: (key) => data.pages.find((p) => p.idempotencyKey === key),
     addPage: (page) => save({ ...data, pages: [...data.pages, page] }),
+    listPagesBy: (ownerSub) => data.pages.filter((p) => typeof p.ownerSub === 'string' && p.ownerSub === ownerSub),
+
+    // Organiser sessions: only the SHA-256 hash of each token is kept. Expired
+    // sessions are cleared out when a new one is added, so reads never write.
+    addSession(session, nowMs) {
+      const live = data.sessions.filter((s) => Date.parse(s.expiresAt) > nowMs);
+      save({ ...data, sessions: [...live, session] });
+    },
+    findSession: (tokenHash) => data.sessions.find((s) => s.tokenHash === tokenHash),
+    deleteSession(tokenHash) {
+      const sessions = data.sessions.filter((s) => s.tokenHash !== tokenHash);
+      if (sessions.length !== data.sessions.length) save({ ...data, sessions });
+    },
 
     // filter: { pageSlug, kind, status }, each optional.
     listBookings: (filter = {}) => data.bookings.filter((b) => Object.entries(filter).every(([k, v]) => b[k] === v)),

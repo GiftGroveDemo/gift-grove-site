@@ -1,8 +1,9 @@
-import { page, esc, site, formatDate } from '../layout.js';
+import { esc, site, formatDate } from '../layout.js';
+import { page } from '../shell.js';
 import { giftPage, gifts } from '../data.js';
 import { progressHTML, wallHTML, DEMO_LABEL } from '../regions.js';
 
-export function render({ gifts: list = gifts, apiBase = '' } = {}) {
+export function render({ gifts: list = gifts, apiBase = '', googleClientId = '' } = {}) {
   const path = site(`/g/${giftPage.slug}/`);
   const body = `
 <div class="split gift-layout">
@@ -40,5 +41,5 @@ export function render({ gifts: list = gifts, apiBase = '' } = {}) {
     </figure>
   </aside>
 </div>`;
-  return page({ title: giftPage.title, active: 'gift', body, apiBase });
+  return page({ title: giftPage.title, active: 'gift', body, apiBase, googleClientId });
 }
